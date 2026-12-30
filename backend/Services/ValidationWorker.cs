@@ -77,17 +77,35 @@ public class ValidationWorker : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error processing job {JobId}", job.Id);
-                job.Status = ValidationStatus.Failed;
-                job.ErrorMessage = ex.Message;
-                job.CompletedAt = DateTime.UtcNow;
-                await SaveJobAsync(job);
-                await _hub.Clients.All.SendAsync("JobUpdated", new JobStatusUpdate
+                
+                // Пытаемся сохранить статус ошибки, но не падаем если не получилось
+                try
                 {
-                    JobId = job.Id,
-                    Status = job.Status,
-                    Progress = 100,
-                    Message = $"Ошибка: {ex.Message}"
-                }, stoppingToken);
+                    job.Status = ValidationStatus.Failed;
+                    job.ErrorMessage = ex.Message;
+                    job.CompletedAt = DateTime.UtcNow;
+                    await SaveJobStatusAsync(job);
+                }
+                catch (Exception saveEx)
+                {
+                    _logger.LogError(saveEx, "Failed to save error status for job {JobId}", job.Id);
+                }
+
+                // Отправляем уведомление через SignalR
+                try
+                {
+                    await _hub.Clients.All.SendAsync("JobUpdated", new JobStatusUpdate
+                    {
+                        JobId = job.Id,
+                        Status = ValidationStatus.Failed,
+                        Progress = 100,
+                        Message = $"Ошибка: {ex.Message}"
+                    }, stoppingToken);
+                }
+                catch (Exception hubEx)
+                {
+                    _logger.LogError(hubEx, "Failed to send SignalR notification for job {JobId}", job.Id);
+                }
             }
         }
     }
@@ -164,35 +182,56 @@ public class ValidationWorker : BackgroundService
         }, ct);
     }
 
+    /// <summary>
+    /// Сохраняет только статус задачи (без issues). Используется для обновления прогресса.
+    /// </summary>
+    private async Task SaveJobStatusAsync(ValidationJob job)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<Data.AppDbContext>();
+
+        // Обновляем только скалярные свойства, не трогая owned collection
+        await db.ValidationJobs
+            .Where(j => j.Id == job.Id)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.Status, job.Status)
+                .SetProperty(j => j.Progress, job.Progress)
+                .SetProperty(j => j.CompletedAt, job.CompletedAt)
+                .SetProperty(j => j.ErrorMessage, job.ErrorMessage));
+    }
+
+    /// <summary>
+    /// Полное сохранение задачи вместе с issues. Используется при завершении работы.
+    /// </summary>
     private async Task SaveJobAsync(ValidationJob job)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<Data.AppDbContext>();
 
-        // Перезагружаем сущность из БД, чтобы избежать конфликтов конкурентного доступа
-        var existing = await db.ValidationJobs
-            .Include(j => j.Issues)
-            .FirstOrDefaultAsync(j => j.Id == job.Id);
+        // Обновляем статус задачи
+        await db.ValidationJobs
+            .Where(j => j.Id == job.Id)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.Status, job.Status)
+                .SetProperty(j => j.Progress, job.Progress)
+                .SetProperty(j => j.CompletedAt, job.CompletedAt)
+                .SetProperty(j => j.ErrorMessage, job.ErrorMessage));
 
-        if (existing == null)
-        {
-            db.ValidationJobs.Add(job);
-        }
-        else
-        {
-            existing.Status = job.Status;
-            existing.Progress = job.Progress;
-            existing.CompletedAt = job.CompletedAt;
-            existing.ErrorMessage = job.ErrorMessage;
+        // Удаляем старые issues
+        await db.ValidationIssues
+            .Where(i => i.ValidationJobId == job.Id)
+            .ExecuteDeleteAsync();
 
-            // Синхронизируем issues (owned collection)
-            existing.Issues.Clear();
+        // Вставляем новые issues
+        if (job.Issues.Any())
+        {
             foreach (var issue in job.Issues)
             {
-                existing.Issues.Add(issue);
+                issue.Id = 0; // Сбрасываем ID для автосгенерации
+                issue.ValidationJobId = job.Id;
+                db.ValidationIssues.Add(issue);
             }
+            await db.SaveChangesAsync();
         }
-
-        await db.SaveChangesAsync();
     }
 }

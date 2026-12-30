@@ -24,7 +24,7 @@ interface ValidationJob {
 }
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080';
-const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:8080/ws/validation';
+const WS_URL = import.meta.env.VITE_WS_URL || 'http://localhost:8080/ws/validation';
 
 function App() {
   const [jobs, setJobs] = useState<ValidationJob[]>([]);
@@ -122,9 +122,13 @@ function App() {
           issues: []
         }, ...prev]);
         
-        // Подписываемся на обновления этой задачи
-        if (connectionRef.current) {
-          await connectionRef.current.invoke('JoinJobGroup', result.jobId);
+        // Подписываемся на обновления этой задачи (только если соединение установлено)
+        if (connectionRef.current && connectionRef.current.state === signalR.HubConnectionState.Connected) {
+          try {
+            await connectionRef.current.invoke('JoinJobGroup', result.jobId);
+          } catch (err) {
+            console.warn('Failed to join job group:', err);
+          }
         }
       } else {
         const error = await response.json();

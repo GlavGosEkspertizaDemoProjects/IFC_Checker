@@ -28,14 +28,15 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<IValidationQueue, ChannelValidationQueue>();
 builder.Services.AddHostedService<ValidationWorker>();
 
-// CORS for frontend
+// CORS for frontend and SignalR
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
     {
-        policy.AllowAnyOrigin()
+        policy.SetIsOriginAllowed(_ => true) // Разрешаем любой origin
               .AllowAnyMethod()
-              .AllowAnyHeader();
+              .AllowAnyHeader()
+              .AllowCredentials(); // Важно для SignalR с credentials
     });
 });
 

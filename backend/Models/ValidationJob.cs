@@ -33,6 +33,7 @@ public class ValidationJob
 public class ValidationIssue
 {
     public int Id { get; set; }
+    public Guid ValidationJobId { get; set; } // Внешний ключ
     public string RuleName { get; set; } = string.Empty;
     public string Severity { get; set; } = "Warning"; // Error, Warning, Info
     public string ElementName { get; set; } = string.Empty;
