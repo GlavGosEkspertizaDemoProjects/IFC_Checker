@@ -23,8 +23,8 @@ interface ValidationJob {
   errorMessage?: string;
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080';
-const WS_URL = import.meta.env.VITE_WS_URL || 'http://localhost:8080/ws/validation';
+const API_URL = import.meta.env.VITE_API_URL || 'https://ifc-checker-r5ju.onrender.com';
+const WS_URL = import.meta.env.VITE_WS_URL || 'https://ifc-checker-r5ju.onrender.com/ws/validation';
 
 function App() {
   const [jobs, setJobs] = useState<ValidationJob[]>([]);
