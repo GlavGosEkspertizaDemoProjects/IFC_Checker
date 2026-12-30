@@ -335,13 +335,6 @@ function App() {
                       ✓ Несоответствий не найдено
                     </p>
                   )}
-                  <button 
-                    className="upload-btn" 
-                    style={{ marginTop: 10, fontSize: '0.9rem', padding: '8px 16px' }}
-                    onClick={() => refreshJobIssues(job.id)}
-                  >
-                    🔄 Обновить детали
-                  </button>
                 </div>
               )}
 
