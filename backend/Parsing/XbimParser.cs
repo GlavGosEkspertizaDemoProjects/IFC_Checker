@@ -1,6 +1,7 @@
 using IfcChecker.Validation;
 using Xbim.Ifc;
 using Xbim.Ifc4.Interfaces;
+using Xbim.Common;
 
 namespace IfcChecker.Parsing;
 
@@ -74,29 +75,12 @@ public class XbimParser
             ElementType = type
         };
 
-        // Материал через IfcRelAssociatesMaterials
-        result.MaterialName = GetMaterialName(element);
-
-        // Толщина и площадь через свойства (Pset)
-        var (thickness, area) = GetProperties(element);
-        result.Thickness = thickness;
-        result.Area = area;
+        // TODO: Извлечение материалов и свойств требует изучения xBIM API
+        result.MaterialName = null;
+        result.Thickness = 0;
+        result.Area = 0;
 
         return result;
-    }
-
-    private static string? GetMaterialName(IIfcRoot element)
-    {
-        // TODO: полный обход модели через xBIM Instances.OfType<IfcRelAssociatesMaterial>()
-        // Пока возвращаем null — упрощённая версия
-        return null;
-    }
-
-    private static (double Thickness, double Area) GetProperties(IIfcRoot element)
-    {
-        // TODO: полный обход модели через xBIM Instances.OfType<IfcRelDefinesByProperties>()
-        // Пока возвращаем 0 — упрощённая версия
-        return (0, 0);
     }
 
     private static double ToMm(double value) => value < 10 ? value * 1000 : value;
