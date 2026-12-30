@@ -33,6 +33,8 @@ function App() {
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   // Задачи, детали которых ещё загружаются (чтобы не показывать "не найдено" раньше времени)
   const [loadingIssues, setLoadingIssues] = useState<Set<string>>(new Set());
+  // Выбранный парсер: simple (быстрый) или xbim (полный, медленнее на больших файлах)
+  const [parserType, setParserType] = useState<'simple' | 'xbim'>('simple');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const connectionRef = useRef<signalR.HubConnection | null>(null);
 
@@ -129,9 +131,19 @@ function App() {
       return;
     }
 
+    // Предупреждение при выборе xBIM
+    if (parserType === 'xbim' && file.size > 10 * 1024 * 1024) {
+      const confirmed = window.confirm(
+        'Файл больше 10 МБ. Парсер xBIM может работать медленно на больших файлах.\n\n' +
+        'Продолжить?'
+      );
+      if (!confirmed) return;
+    }
+
     setUploading(true);
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('parserType', parserType);
 
     try {
       const response = await fetch(`${API_URL}/api/upload`, {
@@ -222,6 +234,40 @@ function App() {
       </header>
 
       <section className="upload-section">
+        {/* Выбор парсера */}
+        <div style={{ marginBottom: 15, textAlign: 'left' }}>
+          <label style={{ display: 'block', marginBottom: 8, fontWeight: 'bold' }}>
+            Парсер IFC:
+          </label>
+          <div style={{ display: 'flex', gap: 15, alignItems: 'center' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+              <input
+                type="radio"
+                name="parser"
+                value="simple"
+                checked={parserType === 'simple'}
+                onChange={() => setParserType('simple')}
+              />
+              <span>Быстрый (упрощённый)</span>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+              <input
+                type="radio"
+                name="parser"
+                value="xbim"
+                checked={parserType === 'xbim'}
+                onChange={() => setParserType('xbim')}
+              />
+              <span>Полный (xBIM)</span>
+            </label>
+          </div>
+          {parserType === 'xbim' && (
+            <p style={{ marginTop: 8, fontSize: '0.85rem', color: '#e74c3c' }}>
+              ⚠ xBIM полноценно разбирает схему IFC, но может работать медленно на файлах больше 10 МБ.
+            </p>
+          )}
+        </div>
+
         <div
           className={`upload-area ${dragging ? 'dragging' : ''}`}
           onDrop={handleDrop}

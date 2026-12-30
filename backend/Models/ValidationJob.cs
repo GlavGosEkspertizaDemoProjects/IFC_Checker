@@ -24,6 +24,8 @@ public class ValidationJob
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }
     public string? ErrorMessage { get; set; }
+    /// <summary>Тип парсера: "simple" (по умолчанию) или "xbim".</summary>
+    public string ParserType { get; set; } = "simple";
     public List<ValidationIssue> Issues { get; set; } = new();
 }
 

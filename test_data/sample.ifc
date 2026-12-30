@@ -1,27 +1,45 @@
-ISO-10303-21;
+﻿ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
 FILE_NAME('test_model.ifc','2024-01-01T00:00:00',('Test Author'),('Test Org'),'');
 FILE_SCHEMA(('IFC2X3'));
 ENDSEC;
 DATA;
-/* Стена из ж/б толщиной 100мм - ДОЛЖНА ВЫЗВАТЬ ОШИБКУ (мин 140мм) */
-#1= IFCWALLSTANDARDCASE('2O2Fr$t4X7Zf8NOew3rBXO',$,#3,'Thin RC Wall',$,$,$);
-/* Стена из кирпича толщиной 80мм - ДОЛЖНА ВЫЗВАТЬ ОШИБКУ (мин 120мм) */
-#2= IFCWALLSTANDARDCASE('1XyZ5$m3R4Qh6MN0v9pLrK',$,#4,'Thin Brick Wall',$,$,$);
-/* Плита площадью 0.3м² - ДОЛЖНА ВЫЗВАТЬ WARNING (мин 0.5м²) */
-#5= IFCSLAB('0kL9jH2vP54gfV$0Xg9n$L',$,#6,'Small Slab',$,$,$);
+/* ===== Элементы ===== */
+/* Тонкая ж/б стена 100мм - ДОЛЖНА ВЫЗВАТЬ ERROR (мин 140мм по СП 63.13330) */
+#1= IFCWALLSTANDARDCASE('2O2Fr_t4X7Zf8NOew3rBXO',$,$,'Thin RC Wall',$,$,$);
+/* Тонкая кирпичная стена 80мм - ДОЛЖНА ВЫЗВАТЬ ERROR (мин 120мм по СП 15.13330) */
+#2= IFCWALLSTANDARDCASE('1XyZ5_m3R4Qh6MN0v9pLrK',$,$,'Thin Brick Wall',$,$,$);
+/* Плита площадью 0.3м2 - ДОЛЖНА ВЫЗВАТЬ WARNING (мин 0.5м2) */
+#5= IFCSLAB('0kL9jH2vP54gfV_0Xg9n_L',$,$,'Small Slab',$,$,$);
 /* Колонна без материала - ДОЛЖНА ВЫЗВАТЬ WARNING */
-#7= IFCCOLUMN('3nM8kR4xQ6Yg7OP1w8qT%P',$,#8,'No Material Column',$,$,$);
-/* Стена из ж/б толщиной 200мм - ОК */
-#9= IFCWALLSTANDARDCASE('4pQ1rS5yT7Zh8QR2x9rU%Q',$,#10,'Thick RC Wall',$,$,$);
+#7= IFCCOLUMN('3nM8kR4xQ6Yg7OP1w8qT_P',$,$,'No Material Column',$,$,$);
+/* Толстая ж/б стена 200мм - ДОЛЖНА БЫТЬ ЧИСТОЙ */
+#9= IFCWALLSTANDARDCASE('4pQ1rS5yT7Zh8QR2x9rU_Q',$,$,'Thick RC Wall',$,$,$);
 
-/* Материалы */
-#3= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.1),$);
-#4= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.08),$);
-#6= IFCPROPERTYSINGLEVALUE('Area',$,IFCAREAMEASURE(0.3),$);
-#8= IFCPROPERTYSINGLEVALUE('Material',$,IFCLABEL(''),$);
-#10= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.2),$);
+/* ===== Материалы ===== */
+#20= IFCMATERIAL('Reinforced Concrete');
+#21= IFCMATERIAL('Brick Masonry');
+
+/* ===== Связи элементов с материалами ===== */
+#30= IFCRELASSOCIATESMATERIAL('0001',$,$,(#1,#9),#20);
+#31= IFCRELASSOCIATESMATERIAL('0002',$,$,(#2),#21);
+
+/* ===== Наборы свойств ===== */
+#40= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.1),$);
+#41= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.08),$);
+#42= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.2),$);
+#43= IFCPROPERTYSINGLEVALUE('Area',$,IFCAREAMEASURE(0.3),$);
+#50= IFCPROPERTYSET('Pset_ThinRCWall',$,#40);
+#51= IFCPROPERTYSET('Pset_ThinBrickWall',$,#41);
+#52= IFCPROPERTYSET('Pset_ThickRCWall',$,#42);
+#53= IFCPROPERTYSET('Pset_SmallSlab',$,#43);
+
+/* ===== Связи элементов с наборами свойств ===== */
+#60= IFCRELDEFINESBYPROPERTIES('0010',$,$,(#1),#50);
+#61= IFCRELDEFINESBYPROPERTIES('0011',$,$,(#2),#51);
+#62= IFCRELDEFINESBYPROPERTIES('0012',$,$,(#5),#53);
+#63= IFCRELDEFINESBYPROPERTIES('0013',$,$,(#9),#52);
 
 ENDSEC;
 END-ISO-10303-21;

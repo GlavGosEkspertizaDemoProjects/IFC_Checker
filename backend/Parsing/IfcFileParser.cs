@@ -1,11 +1,14 @@
+using System.Text.RegularExpressions;
 using IfcChecker.Validation;
 
 namespace IfcChecker.Parsing;
 
 /// <summary>
-/// Упрощённый парсер IFC-файла.
-/// Извлекает элементы из STEP-формата IFC (IFC2X3 / IFC4).
-/// Для портфолио: демонстрация подхода к парсингу без тяжёлых зависимостей.
+/// Улучшенный парсер IFC-файла (STEP-формат, IFC2X3 / IFC4).
+/// Разбирает граф связей:
+///   - материалы через IfcRelAssociatesMaterial -> IfcMaterial / IfcMaterialDefinition
+///   - свойства (толщина, площадь) через IfcRelDefinesByProperties -> IfcPropertySet -> IfcPropertySingleValue
+///   - типы элементов: IfcWall, IfcSlab, IfcColumn, IfcBeam
 /// </summary>
 public class IfcFileParser
 {
@@ -18,157 +21,242 @@ public class IfcFileParser
         var lines = File.ReadAllLines(filePath);
         progress?.Report(10);
 
-        // Парсим STEP-строки: #ID=ENTITY_TYPE(params);
+        // 1. Собираем все сущности: #ID = TYPE(...)
         var entityMap = new Dictionary<int, string>();
-        foreach (var line in lines)
+        foreach (var raw in lines)
         {
-            var trimmed = line.Trim();
-            if (!trimmed.StartsWith('#')) continue;
+            var line = raw.Trim();
+            if (!line.StartsWith('#')) continue;
 
-            var eqIndex = trimmed.IndexOf('=');
+            var eqIndex = line.IndexOf('=');
             if (eqIndex < 0) continue;
 
-            var idPart = trimmed.Substring(1, eqIndex - 1).Trim();
+            var idPart = line.Substring(1, eqIndex - 1).Trim();
             if (int.TryParse(idPart, out int id))
             {
-                entityMap[id] = trimmed.Substring(eqIndex + 1).Trim();
+                entityMap[id] = line.Substring(eqIndex + 1).Trim();
             }
         }
 
-        progress?.Report(30);
+        progress?.Report(25);
 
-        // Извлекаем IfcBuildingElementProxy, IfcWall, IfcSlab, IfcColumn, IfcBeam
-        int total = entityMap.Count;
-        int processed = 0;
-
-        foreach (var (id, entity) in entityMap)
+        // 2. Индекс материалов: IfcMaterial / IfcMaterialDefinition -> имя
+        var materials = new Dictionary<int, string>();
+        foreach (var (id, ent) in entityMap)
         {
-            processed++;
-            if (processed % 100 == 0)
-                progress?.Report(30 + (int)(60.0 * processed / total));
-
-            var elementType = GetElementType(entity);
-            if (elementType == null) continue;
-
-            var element = new IfcElement
+            if (ent.StartsWith("IFCMATERIAL(", StringComparison.OrdinalIgnoreCase) ||
+                ent.StartsWith("IFCMATERIALDEFINITION", StringComparison.OrdinalIgnoreCase))
             {
-                GlobalId = $"#{id}",
-                Name = ExtractString(entity, "NAME") ?? $"Element_{id}",
-                ElementType = elementType,
-                MaterialName = ExtractMaterial(entityMap, entity),
-                Thickness = ExtractThickness(entityMap, entity),
-                Area = ExtractArea(entityMap, entity),
-                Volume = ExtractVolume(entityMap, entity)
-            };
-
-            elements.Add(element);
+                var name = ExtractStringArg(ent, 0);
+                if (!string.IsNullOrEmpty(name)) materials[id] = name;
+            }
         }
 
-        progress?.Report(90);
+        // 3. Связи "элемент -> материал": IfcRelAssociatesMaterial
+        var elementMaterials = new Dictionary<int, string>();
+        foreach (var (id, ent) in entityMap)
+        {
+            if (!ent.StartsWith("IFCRELASSOCIATESMATERIAL", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var matRef = FindMaterialRef(ent, materials);
+            if (matRef == null) continue;
+
+            foreach (var objRef in ExtractRefs(ent, 0))
+            {
+                elementMaterials[objRef] = matRef;
+            }
+        }
+
+        progress?.Report(40);
+
+        // 4. Индекс свойств: IfcPropertySet -> {имя: значение}
+        var properties = new Dictionary<int, Dictionary<string, double>>();
+        foreach (var (id, ent) in entityMap)
+        {
+            if (!ent.StartsWith("IFCPROPERTYSET", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var props = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (pid, pent) in entityMap)
+            {
+                if (!pent.StartsWith("IFCPROPERTYSINGLEVALUE", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!pent.Contains($"#{id}")) continue;
+
+                var propName = ExtractStringArg(pent, 0);
+                var value = ExtractNumericArg(pent, 1);
+                if (propName != null && value.HasValue)
+                {
+                    props[propName] = value.Value;
+                }
+            }
+            if (props.Count > 0) properties[id] = props;
+        }
+
+        // 5. Связи "элемент -> набор свойств": IfcRelDefinesByProperties
+        var elementProperties = new Dictionary<int, Dictionary<string, double>>();
+        foreach (var (id, ent) in entityMap)
+        {
+            if (!ent.StartsWith("IFCRELDEFINESBYPROPERTIES", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var relatedRefs = ExtractRefs(ent, 0);
+            var allRefs = ExtractRefs(ent);
+            var propSetRef = allRefs.LastOrDefault();
+            if (propSetRef == 0 || !properties.TryGetValue(propSetRef, out var props)) continue;
+
+            foreach (var objRef in relatedRefs)
+            {
+                elementProperties[objRef] = props;
+            }
+        }
+
+        progress?.Report(55);
+
+        // 6. Извлекаем строительные элементы
+        var buildingElements = entityMap
+            .Where(kv => IsBuildingElement(kv.Value))
+            .ToList();
+
+        int total = buildingElements.Count;
+        int processed = 0;
+
+        foreach (var (id, ent) in buildingElements)
+        {
+            processed++;
+            if (processed % 50 == 0)
+                progress?.Report(55 + (int)(40.0 * processed / total));
+
+            var elementType = GetElementType(ent)!;
+            var name = ExtractStringArg(ent, 0) ?? $"Element_{id}";
+
+            string? material = elementMaterials.GetValueOrDefault(id);
+
+            double thickness = 0, area = 0;
+            if (elementProperties.TryGetValue(id, out var elementProps))
+            {
+                if (elementProps.TryGetValue("Thickness", out var t)) thickness = NormalizeToMm(t);
+                if (elementProps.TryGetValue("Area", out var a)) area = a;
+            }
+
+            elements.Add(new IfcElement
+            {
+                GlobalId = $"#{id}",
+                Name = name,
+                ElementType = elementType,
+                MaterialName = material,
+                Thickness = thickness,
+                Area = area
+            });
+        }
+
+        progress?.Report(95);
         return elements;
     }
 
-    private string? GetElementType(string entity)
+    private static bool IsBuildingElement(string entity) =>
+        entity.StartsWith("IFCWALL", StringComparison.OrdinalIgnoreCase) ||
+        entity.StartsWith("IFCSLAB", StringComparison.OrdinalIgnoreCase) ||
+        entity.StartsWith("IFCCOLUMN", StringComparison.OrdinalIgnoreCase) ||
+        entity.StartsWith("IFCBEAM", StringComparison.OrdinalIgnoreCase);
+
+    private static string? GetElementType(string entity)
     {
-        if (entity.StartsWith("IFCWALL", StringComparison.OrdinalIgnoreCase) ||
-            entity.StartsWith("IFCWALLSTANDARDCASE", StringComparison.OrdinalIgnoreCase))
-            return "Wall";
-        if (entity.StartsWith("IFCSLAB", StringComparison.OrdinalIgnoreCase))
-            return "Slab";
-        if (entity.StartsWith("IFCCOLUMN", StringComparison.OrdinalIgnoreCase))
-            return "Column";
-        if (entity.StartsWith("IFCBEAM", StringComparison.OrdinalIgnoreCase))
-            return "Beam";
-        if (entity.StartsWith("IFCBUILDINGELEMENTPROXY", StringComparison.OrdinalIgnoreCase))
-            return "Proxy";
+        if (entity.StartsWith("IFCWALL", StringComparison.OrdinalIgnoreCase)) return "Wall";
+        if (entity.StartsWith("IFCSLAB", StringComparison.OrdinalIgnoreCase)) return "Slab";
+        if (entity.StartsWith("IFCCOLUMN", StringComparison.OrdinalIgnoreCase)) return "Column";
+        if (entity.StartsWith("IFCBEAM", StringComparison.OrdinalIgnoreCase)) return "Beam";
         return null;
     }
 
-    private string? ExtractString(string entity, string paramName)
+    /// <summary>
+    /// Извлекает строковый аргумент с индексом (0-based) из тела сущности.
+    /// </summary>
+    private static string? ExtractStringArg(string entity, int index)
     {
-        // Ищем строковый параметр в теле сущности
-        var match = System.Text.RegularExpressions.Regex.Match(
-            entity, $@"{paramName}\s*=\s*'([^']*)'");
-        return match.Success ? match.Groups[1].Value : null;
+        var args = SplitArgs(entity);
+        return index < args.Length ? args[index].Trim().Trim('\'') : null;
     }
 
-    private string? ExtractMaterial(Dictionary<int, string> entityMap, string entity)
+    /// <summary>
+    /// Извлекает числовое значение аргумента (учитывает вложенные типы: IFCLENGTHMEASURE(0.1)).
+    /// </summary>
+    private static double? ExtractNumericArg(string entity, int index)
     {
-        // Ищем ссылку на IfcMaterial или IfcMaterialDefinition
-        var refMatch = System.Text.RegularExpressions.Regex.Match(entity, @"\#(\d+)");
-        if (!refMatch.Success) return null;
+        var args = SplitArgs(entity);
+        if (index >= args.Length) return null;
 
-        // Простой поиск: ищем строку с материалом среди связанных сущностей
-        foreach (var (id, ent) in entityMap)
+        var arg = args[index].Trim();
+        if (double.TryParse(arg, System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out double direct))
+            return direct;
+
+        var inner = Regex.Match(arg, @"\(([\d.eE+-]+)\)");
+        if (inner.Success && double.TryParse(inner.Groups[1].Value, System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out double val))
+            return val;
+
+        return null;
+    }
+
+    /// <summary>
+    /// Разбивает аргументы сущности на части с учётом вложенных скобок.
+    /// </summary>
+    private static string[] SplitArgs(string entity)
+    {
+        var open = entity.IndexOf('(');
+        if (open < 0) return Array.Empty<string>();
+
+        var args = new List<string>();
+        int depth = 0;
+        var current = new System.Text.StringBuilder();
+
+        for (int i = open; i < entity.Length; i++)
         {
-            if (ent.StartsWith("IFCMATERIAL", StringComparison.OrdinalIgnoreCase))
-            {
-                var name = ExtractString(ent, "NAME");
-                if (name != null) return name;
-            }
-            if (ent.StartsWith("IFCMATERIALDEFINITION", StringComparison.OrdinalIgnoreCase))
-            {
-                var name = ExtractString(ent, "NAME");
-                if (name != null) return name;
-            }
+            char c = entity[i];
+            if (c == '(') { depth++; if (depth > 1) current.Append(c); }
+            else if (c == ')') { depth--; if (depth == 0) { args.Add(current.ToString()); break; } current.Append(c); }
+            else if (c == ',' && depth == 1) { args.Add(current.ToString()); current.Clear(); }
+            else if (depth > 1) current.Append(c);
+        }
+
+        return args.ToArray();
+    }
+
+    /// <summary>
+    /// Извлекает все ссылки #ID из аргумента с индексом.
+    /// </summary>
+    private static List<int> ExtractRefs(string entity, int? argIndex = null)
+    {
+        var refs = new List<int>();
+        string source = entity;
+
+        if (argIndex.HasValue)
+        {
+            var args = SplitArgs(entity);
+            if (argIndex.Value >= args.Length) return refs;
+            source = args[argIndex.Value];
+        }
+
+        foreach (Match m in Regex.Matches(source, @"#(\d+)"))
+        {
+            if (int.TryParse(m.Groups[1].Value, out int id)) refs.Add(id);
+        }
+        return refs;
+    }
+
+    /// <summary>
+    /// Находит в строке IfcRelAssociatesMaterial ссылку на материал (известный по индекс materials).
+    /// </summary>
+    private static string? FindMaterialRef(string entity, Dictionary<int, string> materials)
+    {
+        foreach (Match m in Regex.Matches(entity, @"#(\d+)"))
+        {
+            if (int.TryParse(m.Groups[1].Value, out int id) && materials.TryGetValue(id, out var name))
+                return name;
         }
         return null;
     }
 
-    private double ExtractThickness(Dictionary<int, string> entityMap, string entity)
-    {
-        // Ищем IfcProperty с толщиной или dimensions
-        foreach (var (id, ent) in entityMap)
-        {
-            if (ent.Contains("THICKNESS", StringComparison.OrdinalIgnoreCase) ||
-                ent.Contains("Thickness", StringComparison.OrdinalIgnoreCase))
-            {
-                var match = System.Text.RegularExpressions.Regex.Match(ent, @"([\d.]+)\s*(?:\)|,|$)");
-                if (match.Success && double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Any,
-                    System.Globalization.CultureInfo.InvariantCulture, out double val))
-                {
-                    // Конвертируем метры в мм если значение меньше 10
-                    return val < 10 ? val * 1000 : val;
-                }
-            }
-        }
-        return 0;
-    }
-
-    private double ExtractArea(Dictionary<int, string> entityMap, string entity)
-    {
-        // Ищем площадь через IfcProperty or geometric representation
-        foreach (var (id, ent) in entityMap)
-        {
-            if (ent.Contains("AREA", StringComparison.OrdinalIgnoreCase) ||
-                ent.Contains("Area", StringComparison.OrdinalIgnoreCase))
-            {
-                var match = System.Text.RegularExpressions.Regex.Match(ent, @"([\d.]+)\s*(?:\)|,|$)");
-                if (match.Success && double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Any,
-                    System.Globalization.CultureInfo.InvariantCulture, out double val))
-                {
-                    return val;
-                }
-            }
-        }
-        return 0;
-    }
-
-    private double ExtractVolume(Dictionary<int, string> entityMap, string entity)
-    {
-        foreach (var (id, ent) in entityMap)
-        {
-            if (ent.Contains("VOLUME", StringComparison.OrdinalIgnoreCase) ||
-                ent.Contains("Volume", StringComparison.OrdinalIgnoreCase))
-            {
-                var match = System.Text.RegularExpressions.Regex.Match(ent, @"([\d.]+)\s*(?:\)|,|$)");
-                if (match.Success && double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Any,
-                    System.Globalization.CultureInfo.InvariantCulture, out double val))
-                {
-                    return val;
-                }
-            }
-        }
-        return 0;
-    }
+    /// <summary>
+    /// Приводит значение к мм: если меньше 10 — считаем, что метры.
+    /// </summary>
+    private static double NormalizeToMm(double value) => value < 10 ? value * 1000 : value;
 }

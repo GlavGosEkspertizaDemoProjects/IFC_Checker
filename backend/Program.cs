@@ -74,6 +74,13 @@ app.MapPost("/api/upload", async (HttpRequest request, IValidationQueue queue, A
         return Results.BadRequest(new { error = "Файл слишком большой (макс. 50 МБ)" });
     }
 
+    // Выбор парсера: simple (по умолчанию) или xbim
+    var parserType = request.Form["parserType"].FirstOrDefault() ?? "simple";
+    if (parserType != "simple" && parserType != "xbim")
+    {
+        return Results.BadRequest(new { error = "Неизвестный тип парсера" });
+    }
+
     var uploadsDir = Path.Combine(app.Environment.ContentRootPath, "Uploads");
     Directory.CreateDirectory(uploadsDir);
 
@@ -89,7 +96,8 @@ app.MapPost("/api/upload", async (HttpRequest request, IValidationQueue queue, A
     {
         FileName = file.FileName,
         FilePath = filePath,
-        Status = ValidationStatus.Queued
+        Status = ValidationStatus.Queued,
+        ParserType = parserType
     };
 
     db.ValidationJobs.Add(job);
@@ -97,7 +105,7 @@ app.MapPost("/api/upload", async (HttpRequest request, IValidationQueue queue, A
 
     await queue.EnqueueAsync(job);
 
-    Log.Information("Job {JobId} queued: {FileName}", job.Id, job.FileName);
+    Log.Information("Job {JobId} queued: {FileName} (parser: {Parser})", job.Id, job.FileName, parserType);
 
     return Results.Ok(new { jobId = job.Id, message = "Задача поставлена в очередь" });
 });

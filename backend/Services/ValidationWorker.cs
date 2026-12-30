@@ -112,15 +112,14 @@ public class ValidationWorker : BackgroundService
 
     private async Task ProcessJobAsync(ValidationJob job, CancellationToken ct)
     {
-        _logger.LogInformation("Processing job {JobId}: {FileName}", job.Id, job.FileName);
+        _logger.LogInformation("Processing job {JobId}: {FileName} (parser: {Parser})", job.Id, job.FileName, job.ParserType);
 
         job.Status = ValidationStatus.Processing;
         job.Progress = 5;
         await NotifyProgressAsync(job, "Начало обработки...", ct);
 
-        var parser = new IfcFileParser();
-        // Прогресс отправляем только через SignalR, без записи в БД на каждый шаг,
-        // чтобы избежать конкурентных обновлений одной и той же сущности
+        // Выбор парсера: xbim (полный, медленнее) или simple (быстрый, упрощённый)
+        List<IfcElement> elements;
         var progress = new Progress<int>(p =>
         {
             job.Progress = p;
@@ -134,7 +133,17 @@ public class ValidationWorker : BackgroundService
             });
         });
 
-        var elements = parser.Parse(job.FilePath, progress);
+        if (job.ParserType == "xbim")
+        {
+            var xbimParser = new XbimParser();
+            elements = xbimParser.Parse(job.FilePath, progress);
+        }
+        else
+        {
+            var parser = new IfcFileParser();
+            elements = parser.Parse(job.FilePath, progress);
+        }
+
         _logger.LogInformation("Parsed {Count} elements from {FileName}", elements.Count, job.FileName);
 
         job.Progress = 90;
