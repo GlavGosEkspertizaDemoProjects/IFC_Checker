@@ -15,11 +15,35 @@ Log.Logger = new LoggerConfiguration()
 builder.Host.UseSerilog();
 
 // Database
-var connectionString = builder.Configuration.GetConnectionString("Default")
+// Neon provides postgresql:// URIs; Npgsql prefers key=value format.
+// Normalize so both formats work (also strips channel_binding, which Npgsql 8 doesn't know).
+var rawConnectionString = builder.Configuration.GetConnectionString("Default")
     ?? "Host=localhost;Database=ifcchecker;Username=postgres;Password=postgres";
+var connectionString = NormalizeConnectionString(rawConnectionString);
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(connectionString));
+
+static string NormalizeConnectionString(string cs)
+{
+    if (!cs.StartsWith("postgres", StringComparison.OrdinalIgnoreCase))
+        return cs; // already key=value format
+
+    var uri = new Uri(cs);
+    var parts = new List<string>
+    {
+        $"Host={uri.Host}",
+        $"Port={uri.Port}",
+        $"Database={uri.AbsolutePath.TrimStart('/')}",
+        $"Username={Uri.UnescapeDataString(uri.UserInfo.Split(':')[0])}",
+        $"Password={Uri.UnescapeDataString(uri.UserInfo.Contains(':') ? uri.UserInfo.Split(':')[1] : "")}"
+    };
+
+    // sslmode=require is mandatory for Neon
+    parts.Add("SSL Mode=Require");
+
+    return string.Join(";", parts);
+}
 
 // SignalR
 builder.Services.AddSignalR();
