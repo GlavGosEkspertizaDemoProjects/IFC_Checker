@@ -52,16 +52,55 @@ public class IfcFileParser
             }
         }
 
+        // 2a. Индекс слоистых материалов (Revit): IfcMaterialLayer -> имя материала,
+        //     IfcMaterialLayerSet -> имя набора/первого слоя, IfcMaterialLayerSetUsage -> имя набора
+        var layerMaterialNames = new Dictionary<int, string>();
+        foreach (var (id, ent) in entityMap)
+        {
+            if (!ent.StartsWith("IFCMATERIALLAYER(", StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (var refId in ExtractRefs(ent))
+            {
+                if (materials.TryGetValue(refId, out var matName))
+                {
+                    layerMaterialNames[id] = matName;
+                    break;
+                }
+            }
+        }
+
+        var layerSetNames = new Dictionary<int, string>();
+        foreach (var (id, ent) in entityMap)
+        {
+            if (!ent.StartsWith("IFCMATERIALLAYERSET(", StringComparison.OrdinalIgnoreCase)) continue;
+            var setName = ExtractStringArg(ent, 1);
+            var firstLayerName = ExtractRefs(ent, 0)
+                .Select(r => layerMaterialNames.GetValueOrDefault(r))
+                .FirstOrDefault(n => !string.IsNullOrEmpty(n));
+            var resolved = firstLayerName ?? (string.IsNullOrEmpty(setName) ? null : setName);
+            if (resolved != null) layerSetNames[id] = resolved;
+        }
+
+        var layerSetUsageNames = new Dictionary<int, string>();
+        foreach (var (id, ent) in entityMap)
+        {
+            if (!ent.StartsWith("IFCMATERIALLAYERSETUSAGE(", StringComparison.OrdinalIgnoreCase)) continue;
+            var setRef = ExtractRefs(ent, 0).FirstOrDefault();
+            if (setRef != 0 && layerSetNames.TryGetValue(setRef, out var setName))
+                layerSetUsageNames[id] = setName;
+        }
+
         // 3. Связи "элемент -> материал": IfcRelAssociatesMaterial
         var elementMaterials = new Dictionary<int, string>();
         foreach (var (id, ent) in entityMap)
         {
             if (!ent.StartsWith("IFCRELASSOCIATESMATERIAL", StringComparison.OrdinalIgnoreCase)) continue;
 
-            var matRef = FindMaterialRef(ent, materials);
+            var matRef = FindMaterialRef(ent, materials, layerSetUsageNames, layerSetNames, layerMaterialNames);
             if (matRef == null) continue;
 
-            foreach (var objRef in ExtractRefs(ent, 0))
+            // Аргументы IfcRelAssociatesMaterial: 0=GlobalId, 1=OwnerHistory, 2=Name,
+            // 3=Description, 4=RelatedObjects, 5=RelatingMaterial
+            foreach (var objRef in ExtractRefs(ent, 4))
             {
                 elementMaterials[objRef] = matRef;
             }
@@ -85,7 +124,8 @@ public class IfcFileParser
                 if (!pent.StartsWith("IFCPROPERTYSINGLEVALUE", StringComparison.OrdinalIgnoreCase)) continue;
 
                 var propName = ExtractStringArg(pent, 0);
-                var value = ExtractNumericArg(pent, 1);
+                // IFCPropertySingleValue: 0=Name, 1=Description, 2=NominalValue, 3=Unit
+                var value = ExtractNumericArg(pent, 2);
                 if (propName != null && value.HasValue)
                 {
                     props[propName] = value.Value;
@@ -104,7 +144,9 @@ public class IfcFileParser
         {
             if (!ent.StartsWith("IFCRELDEFINESBYPROPERTIES", StringComparison.OrdinalIgnoreCase)) continue;
 
-            var relatedRefs = ExtractRefs(ent, 0);
+            // Аргументы IfcRelDefinesByProperties: 0=GlobalId, 1=OwnerHistory, 2=Name,
+            // 3=Description, 4=RelatedObjects, 5=RelatingGroup
+            var relatedRefs = ExtractRefs(ent, 4);
             var allRefs = ExtractRefs(ent);
             var propSetRef = allRefs.LastOrDefault();
             if (propSetRef == 0 || !properties.TryGetValue(propSetRef, out var props)) continue;
@@ -161,7 +203,10 @@ public class IfcFileParser
     }
 
     private static bool IsBuildingElement(string entity) =>
-        entity.StartsWith("IFCWALL", StringComparison.OrdinalIgnoreCase) ||
+        // IFCWALLTYPE / IFCWALLSTYLE — это определения типов, а не элементы
+        (entity.StartsWith("IFCWALL", StringComparison.OrdinalIgnoreCase) &&
+         !entity.StartsWith("IFCWALLTYPE", StringComparison.OrdinalIgnoreCase) &&
+         !entity.StartsWith("IFCWALLSTYLE", StringComparison.OrdinalIgnoreCase)) ||
         entity.StartsWith("IFCSLAB", StringComparison.OrdinalIgnoreCase) ||
         entity.StartsWith("IFCCOLUMN", StringComparison.OrdinalIgnoreCase) ||
         entity.StartsWith("IFCBEAM", StringComparison.OrdinalIgnoreCase);
@@ -223,7 +268,7 @@ public class IfcFileParser
             if (c == '(') { depth++; if (depth > 1) current.Append(c); }
             else if (c == ')') { depth--; if (depth == 0) { args.Add(current.ToString()); break; } current.Append(c); }
             else if (c == ',' && depth == 1) { args.Add(current.ToString()); current.Clear(); }
-            else if (depth > 1) current.Append(c);
+            else current.Append(c);
         }
 
         return args.ToArray();
@@ -252,13 +297,27 @@ public class IfcFileParser
     }
 
     /// <summary>
-    /// Находит в строке IfcRelAssociatesMaterial ссылку на материал (известный по индекс materials).
+    /// Находит в строке IfcRelAssociatesMaterial ссылку на материал (известный по индексам materials).
+    /// Поддерживает прямые ссылки на IfcMaterial и слоистые цепочки
+    /// IfcMaterialLayerSetUsage -> IfcMaterialLayerSet -> IfcMaterialLayer -> IfcMaterial.
     /// </summary>
-    private static string? FindMaterialRef(string entity, Dictionary<int, string> materials)
+    private static string? FindMaterialRef(
+        string entity,
+        Dictionary<int, string> materials,
+        Dictionary<int, string> layerSetUsageNames,
+        Dictionary<int, string> layerSetNames,
+        Dictionary<int, string> layerMaterialNames)
     {
         foreach (Match m in Regex.Matches(entity, @"#(\d+)"))
         {
-            if (int.TryParse(m.Groups[1].Value, out int id) && materials.TryGetValue(id, out var name))
+            if (!int.TryParse(m.Groups[1].Value, out int id)) continue;
+            if (materials.TryGetValue(id, out var name))
+                return name;
+            if (layerSetUsageNames.TryGetValue(id, out name))
+                return name;
+            if (layerSetNames.TryGetValue(id, out name))
+                return name;
+            if (layerMaterialNames.TryGetValue(id, out name))
                 return name;
         }
         return null;
