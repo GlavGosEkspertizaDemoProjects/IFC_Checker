@@ -33,7 +33,8 @@ static string NormalizeConnectionString(string cs)
     var parts = new List<string>
     {
         $"Host={uri.Host}",
-        $"Port={uri.Port}",
+        // uri.Port returns -1 when no explicit port in the URI; Postgres default is 5432
+        $"Port={(uri.Port > 0 ? uri.Port : 5432)}",
         $"Database={uri.AbsolutePath.TrimStart('/')}",
         $"Username={Uri.UnescapeDataString(uri.UserInfo.Split(':')[0])}",
         $"Password={Uri.UnescapeDataString(uri.UserInfo.Contains(':') ? uri.UserInfo.Split(':')[1] : "")}"
