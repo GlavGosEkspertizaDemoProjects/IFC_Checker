@@ -49,7 +49,16 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.EnsureCreated();
+    try
+    {
+        // Apply migrations (creates DB if it doesn't exist, or updates schema)
+        db.Database.Migrate();
+    }
+    catch
+    {
+        // Fallback: if migrations fail (e.g., no migration history), create DB directly
+        db.Database.EnsureCreated();
+    }
 }
 
 app.UseCors();

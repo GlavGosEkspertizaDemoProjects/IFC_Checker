@@ -76,10 +76,13 @@ public class IfcFileParser
             if (!ent.StartsWith("IFCPROPERTYSET", StringComparison.OrdinalIgnoreCase)) continue;
 
             var props = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (pid, pent) in entityMap)
+            
+            // Извлекаем ссылки на IfcPropertySingleValue из аргументов IfcPropertySet
+            var propRefs = ExtractRefs(ent);
+            foreach (var propRef in propRefs)
             {
+                if (!entityMap.TryGetValue(propRef, out var pent)) continue;
                 if (!pent.StartsWith("IFCPROPERTYSINGLEVALUE", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!pent.Contains($"#{id}")) continue;
 
                 var propName = ExtractStringArg(pent, 0);
                 var value = ExtractNumericArg(pent, 1);
@@ -88,7 +91,11 @@ public class IfcFileParser
                     props[propName] = value.Value;
                 }
             }
-            if (props.Count > 0) properties[id] = props;
+
+            if (props.Count > 0)
+            {
+                properties[id] = props;
+            }
         }
 
         // 5. Связи "элемент -> набор свойств": IfcRelDefinesByProperties
@@ -125,7 +132,9 @@ public class IfcFileParser
                 progress?.Report(55 + (int)(40.0 * processed / total));
 
             var elementType = GetElementType(ent)!;
-            var name = ExtractStringArg(ent, 0) ?? $"Element_{id}";
+            // В IFC2X3/IFC4 у IfcRoot: GlobalId (0), OwnerHistory (1), Name (2), Description (3)
+            // Но в некоторых файлах Name может быть на позиции 3 — пробуем оба
+            var name = ExtractStringArg(ent, 2) ?? ExtractStringArg(ent, 3) ?? $"Element_{id}";
 
             string? material = elementMaterials.GetValueOrDefault(id);
 

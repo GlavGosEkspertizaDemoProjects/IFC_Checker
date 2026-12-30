@@ -146,6 +146,13 @@ public class ValidationWorker : BackgroundService
 
         _logger.LogInformation("Parsed {Count} elements from {FileName}", elements.Count, job.FileName);
 
+        // Логирование деталей каждого элемента для отладки
+        foreach (var elem in elements)
+        {
+            _logger.LogInformation("Element: {Type} '{Name}' | Material: {Material} | Thickness: {Thickness}mm | Area: {Area}m2",
+                elem.ElementType, elem.Name, elem.MaterialName ?? "null", elem.Thickness, elem.Area);
+        }
+
         job.Progress = 90;
         await NotifyProgressAsync(job, "Валидация элементов...", ct);
 
