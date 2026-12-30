@@ -1,0 +1,62 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+# Deploy runs only after CI (build + test) passes on the same commit
+jobs:
+  ci:
+    name: CI gate
+    uses: ./.github/workflows/ci.yml
+
+  deploy-backend:
+    name: Deploy backend (Render)
+    needs: ci
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Trigger Render deploy
+        # RENDER_DEPLOY_HOOK secret must be set in repository settings
+        # Render dashboard -> service -> Settings -> Deploy Hook
+        run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK }}" ]; then
+            echo "RENDER_DEPLOY_HOOK secret is not set - skipping backend deploy"
+            echo "Set it up: Render dashboard -> service -> Settings -> Deploy Hook"
+            exit 0
+          fi
+          curl -s -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+          echo "Backend deploy triggered"
+
+  deploy-frontend:
+    name: Deploy frontend (Cloudflare Pages)
+    needs: ci
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install and build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Deploy to Cloudflare Pages
+        # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets must be set
+        # Cloudflare dashboard -> My Profile -> API Tokens
+        run: |
+          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
+            echo "Cloudflare secrets are not set - skipping frontend deploy"
+            echo "NOTE: if frontend is connected to Cloudflare Pages via dashboard,"
+            echo "GitHub deploys it automatically and this step is not needed"
+            exit 0
+          fi
+          npx wrangler pages deploy frontend/dist --project-name ifc-checker
+          echo "Frontend deployed"
