@@ -1,0 +1,198 @@
+using System.Threading.Channels;
+using IfcChecker.Models;
+using IfcChecker.Parsing;
+using IfcChecker.Validation;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using Serilog;
+
+namespace IfcChecker.Services;
+
+/// <summary>
+/// Сервис очереди задач на основе Channel&lt;T&gt;.
+/// </summary>
+public interface IValidationQueue
+{
+    ValueTask EnqueueAsync(ValidationJob job, CancellationToken ct = default);
+    IAsyncEnumerable<ValidationJob> DequeueAllAsync(CancellationToken ct = default);
+}
+
+public class ChannelValidationQueue : IValidationQueue
+{
+    private readonly Channel<ValidationJob> _channel = Channel.CreateUnbounded<ValidationJob>(
+        new UnboundedChannelOptions { SingleReader = true });
+
+    public ValueTask EnqueueAsync(ValidationJob job, CancellationToken ct = default)
+        => _channel.Writer.WriteAsync(job, ct);
+
+    public async IAsyncEnumerable<ValidationJob> DequeueAllAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
+        await foreach (var job in _channel.Reader.ReadAllAsync(ct))
+        {
+            yield return job;
+        }
+    }
+}
+
+/// <summary>
+/// Фоновый воркер, обрабатывающий очередь задач.
+/// </summary>
+public class ValidationWorker : BackgroundService
+{
+    private readonly IValidationQueue _queue;
+    private readonly IHubContext<ValidationHub> _hub;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<ValidationWorker> _logger;
+
+    private static readonly IValidationRule[] Rules = new IValidationRule[]
+    {
+        new MinRcWallThicknessRule(),
+        new MinBrickWallThicknessRule(),
+        new MaterialExistenceRule(),
+        new MinSlabAreaRule()
+    };
+
+    public ValidationWorker(
+        IValidationQueue queue,
+        IHubContext<ValidationHub> hub,
+        IServiceScopeFactory scopeFactory,
+        ILogger<ValidationWorker> logger)
+    {
+        _queue = queue;
+        _hub = hub;
+        _scopeFactory = scopeFactory;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _logger.LogInformation("ValidationWorker started");
+
+        await foreach (var job in _queue.DequeueAllAsync(stoppingToken))
+        {
+            try
+            {
+                await ProcessJobAsync(job, stoppingToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error processing job {JobId}", job.Id);
+                job.Status = ValidationStatus.Failed;
+                job.ErrorMessage = ex.Message;
+                job.CompletedAt = DateTime.UtcNow;
+                await SaveJobAsync(job);
+                await _hub.Clients.All.SendAsync("JobUpdated", new JobStatusUpdate
+                {
+                    JobId = job.Id,
+                    Status = job.Status,
+                    Progress = 100,
+                    Message = $"Ошибка: {ex.Message}"
+                }, stoppingToken);
+            }
+        }
+    }
+
+    private async Task ProcessJobAsync(ValidationJob job, CancellationToken ct)
+    {
+        _logger.LogInformation("Processing job {JobId}: {FileName}", job.Id, job.FileName);
+
+        job.Status = ValidationStatus.Processing;
+        job.Progress = 5;
+        await NotifyProgressAsync(job, "Начало обработки...", ct);
+
+        var parser = new IfcFileParser();
+        // Прогресс отправляем только через SignalR, без записи в БД на каждый шаг,
+        // чтобы избежать конкурентных обновлений одной и той же сущности
+        var progress = new Progress<int>(p =>
+        {
+            job.Progress = p;
+            // Отправка по WebSocket — это fire-and-forget, БД не трогаем
+            _ = _hub.Clients.All.SendAsync("JobUpdated", new JobStatusUpdate
+            {
+                JobId = job.Id,
+                Status = job.Status,
+                Progress = p,
+                Message = $"Обработка: {p}%"
+            });
+        });
+
+        var elements = parser.Parse(job.FilePath, progress);
+        _logger.LogInformation("Parsed {Count} elements from {FileName}", elements.Count, job.FileName);
+
+        job.Progress = 90;
+        await NotifyProgressAsync(job, "Валидация элементов...", ct);
+
+        // Прогоняем через все правила
+        foreach (var element in elements)
+        {
+            foreach (var rule in Rules)
+            {
+                var issues = rule.Validate(element);
+                foreach (var issue in issues)
+                {
+                    issue.Id = job.Issues.Count + 1;
+                    job.Issues.Add(issue);
+                }
+            }
+        }
+
+        job.Status = ValidationStatus.Completed;
+        job.Progress = 100;
+        job.CompletedAt = DateTime.UtcNow;
+        await SaveJobAsync(job);
+
+        _logger.LogInformation("Job {JobId} completed. Found {Count} issues", job.Id, job.Issues.Count);
+
+        await _hub.Clients.All.SendAsync("JobCompleted", new
+        {
+            job.Id,
+            job.Status,
+            job.Progress,
+            Issues = job.Issues,
+            job.CompletedAt
+        }, ct);
+    }
+
+    private async Task NotifyProgressAsync(ValidationJob job, string message, CancellationToken ct)
+    {
+        await _hub.Clients.All.SendAsync("JobUpdated", new JobStatusUpdate
+        {
+            JobId = job.Id,
+            Status = job.Status,
+            Progress = job.Progress,
+            Message = message
+        }, ct);
+    }
+
+    private async Task SaveJobAsync(ValidationJob job)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<Data.AppDbContext>();
+
+        // Перезагружаем сущность из БД, чтобы избежать конфликтов конкурентного доступа
+        var existing = await db.ValidationJobs
+            .Include(j => j.Issues)
+            .FirstOrDefaultAsync(j => j.Id == job.Id);
+
+        if (existing == null)
+        {
+            db.ValidationJobs.Add(job);
+        }
+        else
+        {
+            existing.Status = job.Status;
+            existing.Progress = job.Progress;
+            existing.CompletedAt = job.CompletedAt;
+            existing.ErrorMessage = job.ErrorMessage;
+
+            // Синхронизируем issues (owned collection)
+            existing.Issues.Clear();
+            foreach (var issue in job.Issues)
+            {
+                existing.Issues.Add(issue);
+            }
+        }
+
+        await db.SaveChangesAsync();
+    }
+}

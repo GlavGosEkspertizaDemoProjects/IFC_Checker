@@ -1,0 +1,27 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
+FILE_NAME('test_model.ifc','2024-01-01T00:00:00',('Test Author'),('Test Org'),'');
+FILE_SCHEMA(('IFC2X3'));
+ENDSEC;
+DATA;
+/* Стена из ж/б толщиной 100мм - ДОЛЖНА ВЫЗВАТЬ ОШИБКУ (мин 140мм) */
+#1= IFCWALLSTANDARDCASE('2O2Fr$t4X7Zf8NOew3rBXO',$,#3,'Thin RC Wall',$,$,$);
+/* Стена из кирпича толщиной 80мм - ДОЛЖНА ВЫЗВАТЬ ОШИБКУ (мин 120мм) */
+#2= IFCWALLSTANDARDCASE('1XyZ5$m3R4Qh6MN0v9pLrK',$,#4,'Thin Brick Wall',$,$,$);
+/* Плита площадью 0.3м² - ДОЛЖНА ВЫЗВАТЬ WARNING (мин 0.5м²) */
+#5= IFCSLAB('0kL9jH2vP54gfV$0Xg9n$L',$,#6,'Small Slab',$,$,$);
+/* Колонна без материала - ДОЛЖНА ВЫЗВАТЬ WARNING */
+#7= IFCCOLUMN('3nM8kR4xQ6Yg7OP1w8qT%P',$,#8,'No Material Column',$,$,$);
+/* Стена из ж/б толщиной 200мм - ОК */
+#9= IFCWALLSTANDARDCASE('4pQ1rS5yT7Zh8QR2x9rU%Q',$,#10,'Thick RC Wall',$,$,$);
+
+/* Материалы */
+#3= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.1),$);
+#4= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.08),$);
+#6= IFCPROPERTYSINGLEVALUE('Area',$,IFCAREAMEASURE(0.3),$);
+#8= IFCPROPERTYSINGLEVALUE('Material',$,IFCLABEL(''),$);
+#10= IFCPROPERTYSINGLEVALUE('Thickness',$,IFCLENGTHMEASURE(0.2),$);
+
+ENDSEC;
+END-ISO-10303-21;

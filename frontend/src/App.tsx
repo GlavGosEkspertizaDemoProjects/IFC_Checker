@@ -1,0 +1,314 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import * as signalR from '@microsoft/signalr';
+
+interface ValidationIssue {
+  id: number;
+  ruleName: string;
+  severity: 'Error' | 'Warning' | 'Info';
+  elementName: string;
+  message: string;
+  actualValue?: number;
+  requiredValue?: number;
+  unit?: string;
+}
+
+interface ValidationJob {
+  id: string;
+  fileName: string;
+  status: 'Queued' | 'Processing' | 'Completed' | 'Failed';
+  progress: number;
+  createdAt: string;
+  completedAt?: string;
+  issues: ValidationIssue[];
+  errorMessage?: string;
+}
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:8080/ws/validation';
+
+function App() {
+  const [jobs, setJobs] = useState<ValidationJob[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const connectionRef = useRef<signalR.HubConnection | null>(null);
+
+  // Подключение к SignalR
+  useEffect(() => {
+    const connection = new signalR.HubConnectionBuilder()
+      .withUrl(WS_URL)
+      .withAutomaticReconnect()
+      .build();
+
+    connection.on('JobUpdated', (update: { jobId: string; status: string; progress: number; message?: string }) => {
+      setJobs(prev => prev.map(job => 
+        job.id === update.jobId 
+          ? { ...job, status: update.status as any, progress: update.progress }
+          : job
+      ));
+    });
+
+    connection.on('JobCompleted', (result: any) => {
+      setJobs(prev => prev.map(job => 
+        job.id === result.id 
+          ? { ...job, status: 'Completed', progress: 100, issues: result.issues || [] }
+          : job
+      ));
+    });
+
+    connection.start()
+      .then(() => {
+        setConnectionStatus('connected');
+        console.log('SignalR connected');
+      })
+      .catch(err => {
+        console.error('SignalR connection error:', err);
+        setConnectionStatus('disconnected');
+      });
+
+    connectionRef.current = connection;
+
+    return () => {
+      connection.stop();
+    };
+  }, []);
+
+  // Загрузка списка задач
+  const fetchJobs = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/jobs`);
+      if (response.ok) {
+        const data = await response.json();
+        setJobs(data);
+      }
+    } catch (error) {
+      console.error('Failed to fetch jobs:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchJobs();
+    const interval = setInterval(fetchJobs, 5000); // Polling fallback
+    return () => clearInterval(interval);
+  }, [fetchJobs]);
+
+  // Обработка загрузки файла
+  const handleFileUpload = async (file: File) => {
+    if (!file.name.toLowerCase().endsWith('.ifc')) {
+      alert('Пожалуйста, загрузите файл формата .ifc');
+      return;
+    }
+
+    setUploading(true);
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const response = await fetch(`${API_URL}/api/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (response.ok) {
+        const result = await response.json();
+        // Добавляем новую задачу в список
+        setJobs(prev => [{
+          id: result.jobId,
+          fileName: file.name,
+          status: 'Queued',
+          progress: 0,
+          createdAt: new Date().toISOString(),
+          issues: []
+        }, ...prev]);
+        
+        // Подписываемся на обновления этой задачи
+        if (connectionRef.current) {
+          await connectionRef.current.invoke('JoinJobGroup', result.jobId);
+        }
+      } else {
+        const error = await response.json();
+        alert(error.error || 'Ошибка при загрузке файла');
+      }
+    } catch (error) {
+      console.error('Upload error:', error);
+      alert('Ошибка при загрузке файла');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files[0];
+    if (file) handleFileUpload(file);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(true);
+  };
+
+  const handleDragLeave = () => {
+    setDragging(false);
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) handleFileUpload(file);
+  };
+
+  const getStatusClass = (status: string) => {
+    switch (status) {
+      case 'Queued': return 'status-queued';
+      case 'Processing': return 'status-processing';
+      case 'Completed': return 'status-completed';
+      case 'Failed': return 'status-failed';
+      default: return '';
+    }
+  };
+
+  const getSeverityClass = (severity: string) => {
+    switch (severity) {
+      case 'Error': return 'severity-error';
+      case 'Warning': return 'severity-warning';
+      case 'Info': return 'severity-info';
+      default: return '';
+    }
+  };
+
+  return (
+    <div className="container">
+      <header>
+        <h1>🏗️ IFC Checker</h1>
+        <p>Валидация BIM-моделей по правилам СП</p>
+        <div style={{ marginTop: 10, fontSize: '0.9rem' }}>
+          WebSocket: {connectionStatus === 'connected' ? '🟢 Подключено' : connectionStatus === 'connecting' ? '🟡 Подключение...' : '🔴 Отключено'}
+        </div>
+      </header>
+
+      <section className="upload-section">
+        <div
+          className={`upload-area ${dragging ? 'dragging' : ''}`}
+          onDrop={handleDrop}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <p style={{ fontSize: '1.2rem', marginBottom: 10 }}>
+            📁 Перетащите .ifc файл сюда или нажмите для выбора
+          </p>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".ifc"
+            onChange={handleFileSelect}
+            className="file-input"
+            disabled={uploading}
+          />
+          <button 
+            className="upload-btn" 
+            disabled={uploading}
+            onClick={(e) => {
+              e.stopPropagation();
+              fileInputRef.current?.click();
+            }}
+          >
+            {uploading ? <span className="loading"></span> : 'Выбрать файл'}
+          </button>
+        </div>
+      </section>
+
+      <section className="jobs-section">
+        <h2 style={{ marginBottom: 20 }}>История проверок</h2>
+        
+        {jobs.length === 0 ? (
+          <div className="empty-state">
+            <p>Пока нет проверок. Загрузите IFC-файл для начала работы.</p>
+          </div>
+        ) : (
+          jobs.map(job => (
+            <div key={job.id} className="job-card">
+              <div className="job-header">
+                <span className="job-filename">{job.fileName}</span>
+                <span className={`job-status ${getStatusClass(job.status)}`}>
+                  {job.status === 'Queued' && 'В очереди'}
+                  {job.status === 'Processing' && 'Обработка...'}
+                  {job.status === 'Completed' && 'Завершено'}
+                  {job.status === 'Failed' && 'Ошибка'}
+                </span>
+              </div>
+              
+              {(job.status === 'Processing' || job.status === 'Queued') && (
+                <div className="progress-bar">
+                  <div 
+                    className="progress-fill" 
+                    style={{ width: `${job.progress}%` }}
+                  ></div>
+                </div>
+              )}
+
+              {job.status === 'Completed' && job.issues && job.issues.length > 0 && (
+                <div>
+                  <h3 style={{ margin: '15px 0 10px', fontSize: '1rem' }}>
+                    Найдено несоответствий: {job.issues.length}
+                  </h3>
+                  <table className="issues-table">
+                    <thead>
+                      <tr>
+                        <th>Правило</th>
+                        <th>Серьёзность</th>
+                        <th>Элемент</th>
+                        <th>Сообщение</th>
+                        <th>Значение</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {job.issues.map(issue => (
+                        <tr key={issue.id}>
+                          <td>{issue.ruleName}</td>
+                          <td className={getSeverityClass(issue.severity)}>
+                            {issue.severity}
+                          </td>
+                          <td>{issue.elementName}</td>
+                          <td>{issue.message}</td>
+                          <td>
+                            {issue.actualValue !== undefined && issue.requiredValue !== undefined ? (
+                              `${issue.actualValue} / ≥${issue.requiredValue} ${issue.unit}`
+                            ) : issue.actualValue !== undefined ? (
+                              `${issue.actualValue} ${issue.unit}`
+                            ) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {job.status === 'Completed' && (!job.issues || job.issues.length === 0) && (
+                <p style={{ color: '#27ae60', marginTop: 10 }}>
+                  ✓ Несоответствий не найдено
+                </p>
+              )}
+
+              {job.status === 'Failed' && job.errorMessage && (
+                <p style={{ color: '#e74c3c', marginTop: 10 }}>
+                  Ошибка: {job.errorMessage}
+                </p>
+              )}
+
+              <div style={{ marginTop: 10, fontSize: '0.85rem', color: '#7f8c8d' }}>
+                Создано: {new Date(job.createdAt).toLocaleString('ru-RU')}
+                {job.completedAt && ` | Завершено: ${new Date(job.completedAt).toLocaleString('ru-RU')}`}
+              </div>
+            </div>
+          ))
+        )}
+      </section>
+    </div>
+  );
+}
+
+export default App;

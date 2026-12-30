@@ -1,0 +1,138 @@
+using IfcChecker.Data;
+using IfcChecker.Models;
+using IfcChecker.Services;
+using Microsoft.EntityFrameworkCore;
+using Serilog;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Serilog
+Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .WriteTo.Console()
+    .CreateLogger();
+
+builder.Host.UseSerilog();
+
+// Database
+var connectionString = builder.Configuration.GetConnectionString("Default")
+    ?? "Host=localhost;Database=ifcchecker;Username=postgres;Password=postgres";
+
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseNpgsql(connectionString));
+
+// SignalR
+builder.Services.AddSignalR();
+
+// Queue
+builder.Services.AddSingleton<IValidationQueue, ChannelValidationQueue>();
+builder.Services.AddHostedService<ValidationWorker>();
+
+// CORS for frontend
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.AllowAnyOrigin()
+              .AllowAnyMethod()
+              .AllowAnyHeader();
+    });
+});
+
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+var app = builder.Build();
+
+// Auto-migrate database
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.EnsureCreated();
+}
+
+app.UseCors();
+app.UseWebSockets();
+app.UseSwagger();
+app.UseSwaggerUI();
+
+// === REST API Endpoints ===
+
+// Загрузка IFC-файла и постановка задачи в очередь
+app.MapPost("/api/upload", async (HttpRequest request, IValidationQueue queue, AppDbContext db) =>
+{
+    var file = request.Form.Files.FirstOrDefault();
+    if (file == null || !file.FileName.EndsWith(".ifc", StringComparison.OrdinalIgnoreCase))
+    {
+        return Results.BadRequest(new { error = "Загрузите .ifc файл" });
+    }
+
+    // Ограничение 50 МБ
+    if (file.Length > 50 * 1024 * 1024)
+    {
+        return Results.BadRequest(new { error = "Файл слишком большой (макс. 50 МБ)" });
+    }
+
+    var uploadsDir = Path.Combine(app.Environment.ContentRootPath, "Uploads");
+    Directory.CreateDirectory(uploadsDir);
+
+    var fileName = $"{Guid.NewGuid()}_{file.FileName}";
+    var filePath = Path.Combine(uploadsDir, fileName);
+
+    using (var stream = new FileStream(filePath, FileMode.Create))
+    {
+        await file.CopyToAsync(stream);
+    }
+
+    var job = new ValidationJob
+    {
+        FileName = file.FileName,
+        FilePath = filePath,
+        Status = ValidationStatus.Queued
+    };
+
+    db.ValidationJobs.Add(job);
+    await db.SaveChangesAsync();
+
+    await queue.EnqueueAsync(job);
+
+    Log.Information("Job {JobId} queued: {FileName}", job.Id, job.FileName);
+
+    return Results.Ok(new { jobId = job.Id, message = "Задача поставлена в очередь" });
+});
+
+// Получить статус задачи
+app.MapGet("/api/jobs/{id:guid}", async (Guid id, AppDbContext db) =>
+{
+    var job = await db.ValidationJobs
+        .FirstOrDefaultAsync(j => j.Id == id);
+
+    if (job == null) return Results.NotFound(new { error = "Задача не найдена" });
+
+    return Results.Ok(job);
+});
+
+// Список всех задач
+app.MapGet("/api/jobs", async (AppDbContext db) =>
+{
+    var jobs = await db.ValidationJobs
+        .OrderByDescending(j => j.CreatedAt)
+        .Select(j => new
+        {
+            j.Id,
+            j.FileName,
+            j.Status,
+            j.Progress,
+            j.CreatedAt,
+            j.CompletedAt,
+            IssueCount = j.Issues.Count
+        })
+        .ToListAsync();
+
+    return Results.Ok(jobs);
+});
+
+// SignalR Hub
+app.MapHub<ValidationHub>("/ws/validation");
+
+app.Run();
