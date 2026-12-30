@@ -31,8 +31,34 @@ function App() {
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  // Задачи, детали которых ещё загружаются (чтобы не показывать "не найдено" раньше времени)
+  const [loadingIssues, setLoadingIssues] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const connectionRef = useRef<signalR.HubConnection | null>(null);
+
+  // Дозагрузка деталей конкретной задачи (issues) с сервера
+  const refreshJobIssues = useCallback(async (jobId: string) => {
+    setLoadingIssues(prev => new Set(prev).add(jobId));
+    try {
+      const response = await fetch(`${API_URL}/api/jobs/${jobId}`);
+      if (response.ok) {
+        const fullJob = await response.json();
+        setJobs(prev => prev.map(job => 
+          job.id === jobId 
+            ? { ...job, issues: fullJob.issues || [] }
+            : job
+        ));
+      }
+    } catch (err) {
+      console.warn('Failed to fetch full job data:', err);
+    } finally {
+      setLoadingIssues(prev => {
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
+    }
+  }, []);
 
   // Подключение к SignalR
   useEffect(() => {
@@ -49,12 +75,15 @@ function App() {
       ));
     });
 
-    connection.on('JobCompleted', (result: any) => {
+    connection.on('JobCompleted', async (result: any) => {
+      // Обновляем только статус — issues НЕ берём из события (они приходят пустыми),
+      // а сразу дозагружаем с сервера, чтобы избежать мигания "Несоответствий не найдено"
       setJobs(prev => prev.map(job => 
         job.id === result.id 
-          ? { ...job, status: 'Completed', progress: 100, issues: result.issues || [] }
+          ? { ...job, status: 'Completed', progress: 100 }
           : job
       ));
+      await refreshJobIssues(result.id);
     });
 
     connection.start()
@@ -72,7 +101,7 @@ function App() {
     return () => {
       connection.stop();
     };
-  }, []);
+  }, [refreshJobIssues]);
 
   // Загрузка списка задач
   const fetchJobs = useCallback(async () => {
@@ -291,10 +320,29 @@ function App() {
                 </div>
               )}
 
-              {job.status === 'Completed' && (!job.issues || job.issues.length === 0) && (
-                <p style={{ color: '#27ae60', marginTop: 10 }}>
-                  ✓ Несоответствий не найдено
-                </p>
+              {job.status === 'Completed' && (
+                <div style={{ marginTop: 10 }}>
+                  {loadingIssues.has(job.id) ? (
+                    <p style={{ color: '#7f8c8d' }}>
+                      <span className="loading"></span> Загрузка результатов...
+                    </p>
+                  ) : job.issues && job.issues.length > 0 ? (
+                    <p style={{ color: '#f39c12' }}>
+                      ⚠ Найдено несоответствий: {job.issues.length}
+                    </p>
+                  ) : (
+                    <p style={{ color: '#27ae60' }}>
+                      ✓ Несоответствий не найдено
+                    </p>
+                  )}
+                  <button 
+                    className="upload-btn" 
+                    style={{ marginTop: 10, fontSize: '0.9rem', padding: '8px 16px' }}
+                    onClick={() => refreshJobIssues(job.id)}
+                  >
+                    🔄 Обновить детали
+                  </button>
+                </div>
               )}
 
               {job.status === 'Failed' && job.errorMessage && (

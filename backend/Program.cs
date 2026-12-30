@@ -102,7 +102,7 @@ app.MapPost("/api/upload", async (HttpRequest request, IValidationQueue queue, A
     return Results.Ok(new { jobId = job.Id, message = "Задача поставлена в очередь" });
 });
 
-// Получить статус задачи
+// Получить статус задачи (включая issues)
 app.MapGet("/api/jobs/{id:guid}", async (Guid id, AppDbContext db) =>
 {
     var job = await db.ValidationJobs
@@ -110,10 +110,25 @@ app.MapGet("/api/jobs/{id:guid}", async (Guid id, AppDbContext db) =>
 
     if (job == null) return Results.NotFound(new { error = "Задача не найдена" });
 
-    return Results.Ok(job);
+    var issues = await db.ValidationIssues
+        .Where(i => i.ValidationJobId == id)
+        .OrderBy(i => i.Id)
+        .ToListAsync();
+
+    return Results.Ok(new
+    {
+        job.Id,
+        job.FileName,
+        Status = job.Status.ToString(),
+        job.Progress,
+        job.CreatedAt,
+        job.CompletedAt,
+        job.ErrorMessage,
+        Issues = issues
+    });
 });
 
-// Список всех задач
+// Список всех задач (включая issues, чтобы поллинг не затирал результаты)
 app.MapGet("/api/jobs", async (AppDbContext db) =>
 {
     var jobs = await db.ValidationJobs
@@ -122,11 +137,22 @@ app.MapGet("/api/jobs", async (AppDbContext db) =>
         {
             j.Id,
             j.FileName,
-            j.Status,
+            Status = j.Status.ToString(),
             j.Progress,
             j.CreatedAt,
             j.CompletedAt,
-            IssueCount = j.Issues.Count
+            j.ErrorMessage,
+            Issues = j.Issues.Select(i => new
+            {
+                i.Id,
+                i.RuleName,
+                i.Severity,
+                i.ElementName,
+                i.Message,
+                i.ActualValue,
+                i.RequiredValue,
+                i.Unit
+            }).ToList()
         })
         .ToListAsync();
 
