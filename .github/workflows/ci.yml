@@ -5,6 +5,8 @@ on:
     branches: [main, tests/unit-parsers]
   pull_request:
     branches: [main]
+  # Reusable workflow: вызывается из deploy.yml
+  workflow_call:
 
 jobs:
   build-and-test:
