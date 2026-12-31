@@ -35,8 +35,9 @@ function App() {
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   // Задачи, детали которых ещё загружаются (чтобы не показывать "не найдено" раньше времени)
   const [loadingIssues, setLoadingIssues] = useState<Set<string>>(new Set());
-  // Развёрнутые свёрнутые проверки (id задач)
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  // Свёрнутые проверки (id задач). Пустой набор = все развёрнуты.
+  // При загрузке новых файлов набор сбрасывается, чтобы все оставались развёрнутыми.
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   // Выбранный парсер: simple (быстрый) или xbim (полный, медленнее на больших файлах)
   const [parserType, setParserType] = useState<'simple' | 'xbim'>('simple');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -66,15 +67,15 @@ function App() {
     }
   }, []);
 
-  // Развернуть/свернуть проверку; при раскрытии дозагружаем детали, если их ещё нет
+  // Свернуть/развернуть проверку; при разворачивании дозагружаем детали, если их ещё нет
   const toggleExpanded = useCallback((job: ValidationJob) => {
-    setExpandedIds(prev => {
+    setCollapsedIds(prev => {
       const next = new Set(prev);
       if (next.has(job.id)) {
-        next.delete(job.id);
+        next.delete(job.id); // развернуть
       } else {
-        next.add(job.id);
-        // В списке задач issues могут не приходить — дозагружаем при первом раскрытии
+        next.add(job.id); // свернуть
+        // В списке задач issues могут не приходить — дозагружаем при первом разворачивании
         if (job.status === 'Completed' && (!job.issues || job.issues.length === 0) && !loadingIssues.has(job.id)) {
           refreshJobIssues(job.id);
         }
@@ -145,70 +146,85 @@ function App() {
     return () => clearInterval(interval);
   }, [fetchJobs]);
 
-  // Обработка загрузки файла
-  const handleFileUpload = async (file: File) => {
-    if (!file.name.toLowerCase().endsWith('.ifc')) {
-      alert('Пожалуйста, загрузите файл формата .ifc');
+  // Обработка загрузки набора файлов (drag&drop или выбор нескольких файлов)
+  const handleFilesUpload = async (files: File[]) => {
+    // Фильтруем .ifc, остальные пропускаем молча
+    const ifcFiles = files.filter(f => f.name.toLowerCase().endsWith('.ifc'));
+    if (ifcFiles.length === 0) {
+      alert('Пожалуйста, загрузите файлы формата .ifc');
       return;
     }
 
-    // Предупреждение при выборе xBIM
-    if (parserType === 'xbim' && file.size > 10 * 1024 * 1024) {
-      const confirmed = window.confirm(
-        'Файл больше 10 МБ. Парсер xBIM может работать медленно на больших файлах.\n\n' +
-        'Продолжить?'
-      );
-      if (!confirmed) return;
+    // Предупреждение при выборе xBIM для больших файлов
+    if (parserType === 'xbim') {
+      const largeFiles = ifcFiles.filter(f => f.size > 10 * 1024 * 1024);
+      if (largeFiles.length > 0) {
+        const confirmed = window.confirm(
+          `Файлов больше 10 МБ: ${largeFiles.length}. Парсер xBIM может работать медленно на больших файлах.\n\n` +
+          'Продолжить?'
+        );
+        if (!confirmed) return;
+      }
     }
 
     setUploading(true);
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('parserType', parserType);
+    // При загрузке новых файлов сворачиваем ВСЕ предыдущие проверки
+    // (новые job.id ещё не в списке, поэтому не попадут в этот набор)
+    setCollapsedIds(prev => {
+      const next = new Set(prev);
+      // Сворачиваем все задачи, которые уже есть в списке до загрузки новых
+      jobs.forEach(job => next.add(job.id));
+      return next;
+    });
+    // Загружаем последовательно, чтобы не перегружать очередь
+    for (const file of ifcFiles) {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('parserType', parserType);
 
-    try {
-      const response = await fetch(`${API_URL}/api/upload`, {
-        method: 'POST',
-        body: formData,
-      });
+      try {
+        const response = await fetch(`${API_URL}/api/upload`, {
+          method: 'POST',
+          body: formData,
+        });
 
-      if (response.ok) {
-        const result = await response.json();
-        // Добавляем новую задачу в список
-        setJobs(prev => [{
-          id: result.jobId,
-          fileName: file.name,
-          status: 'Queued',
-          progress: 0,
-          createdAt: new Date().toISOString(),
-          issues: []
-        }, ...prev]);
-        
-        // Подписываемся на обновления этой задачи (только если соединение установлено)
-        if (connectionRef.current && connectionRef.current.state === signalR.HubConnectionState.Connected) {
-          try {
-            await connectionRef.current.invoke('JoinJobGroup', result.jobId);
-          } catch (err) {
-            console.warn('Failed to join job group:', err);
+        if (response.ok) {
+          const result = await response.json();
+          // Добавляем новую задачу в список
+          setJobs(prev => [{
+            id: result.jobId,
+            fileName: file.name,
+            status: 'Queued',
+            progress: 0,
+            createdAt: new Date().toISOString(),
+            issues: []
+          }, ...prev]);
+
+          // Подписываемся на обновления этой задачи (только если соединение установлено)
+          if (connectionRef.current && connectionRef.current.state === signalR.HubConnectionState.Connected) {
+            try {
+              await connectionRef.current.invoke('JoinJobGroup', result.jobId);
+            } catch (err) {
+              console.warn('Failed to join job group:', err);
+            }
           }
+        } else {
+          const error = await response.json();
+          alert(`Ошибка при загрузке файла ${file.name}: ${error.error || 'неизвестная ошибка'}`);
         }
-      } else {
-        const error = await response.json();
-        alert(error.error || 'Ошибка при загрузке файла');
+      } catch (error) {
+        console.error('Upload error:', error);
+        alert(`Ошибка при загрузке файла ${file.name}`);
       }
-    } catch (error) {
-      console.error('Upload error:', error);
-      alert('Ошибка при загрузке файла');
-    } finally {
-      setUploading(false);
     }
+    setUploading(false);
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) handleFileUpload(file);
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 0) handleFilesUpload(files);
   };
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -221,8 +237,10 @@ function App() {
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) handleFileUpload(file);
+    const files = Array.from(e.target.files || []);
+    if (files.length > 0) handleFilesUpload(files);
+    // Сбрасываем значение, чтобы повторный выбор того же файла сработал
+    e.target.value = '';
   };
 
   const getStatusClass = (status: string) => {
@@ -309,12 +327,13 @@ function App() {
           onClick={() => fileInputRef.current?.click()}
         >
           <p style={{ fontSize: '1.2rem', marginBottom: 10 }}>
-            📁 Перетащите .ifc файл сюда или нажмите для выбора
+            📁 Перетащите .ifc файлы сюда или нажмите для выбора
           </p>
           <input
             ref={fileInputRef}
             type="file"
             accept=".ifc"
+            multiple
             onChange={handleFileSelect}
             className="file-input"
             disabled={uploading}
@@ -342,10 +361,12 @@ function App() {
         ) : (
           jobs.map((job, index) => {
             const overall = getOverallResult(job);
-            const isExpanded = expandedIds.has(job.id);
+            const isCollapsed = collapsedIds.has(job.id);
+            // Все проверки развёрнуты по умолчанию; сворачиваются только явно пользователем
+            const isCollapsible = index > 0; // последняя всегда развёрнута
 
-            // Свёрнутая строка для всех проверок кроме последней (если не развёрнута)
-            if (index > 0 && !isExpanded) {
+            // Свёрнутая строка (только если пользователь явно свернул и это не последняя проверка)
+            if (isCollapsible && isCollapsed) {
               return (
                 <div
                   key={job.id}
@@ -387,12 +408,12 @@ function App() {
             <div
               key={job.id}
               className="job-card"
-              onClick={index > 0 ? () => toggleExpanded(job) : undefined}
-              style={index > 0 ? { cursor: 'pointer' } : undefined}
+              onClick={isCollapsible ? () => toggleExpanded(job) : undefined}
+              style={isCollapsible ? { cursor: 'pointer' } : undefined}
             >
               <div className="job-header">
                 <span className="job-filename">
-                  {index > 0 && (
+                  {isCollapsible && (
                     <span style={{ color: '#7f8c8d', marginRight: 8 }} title="Нажмите, чтобы свернуть">
                       ▾
                     </span>
