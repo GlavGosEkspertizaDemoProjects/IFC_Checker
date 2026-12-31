@@ -9,3 +9,6 @@ dist/
 .env
 Uploads/
 pgdata/
+.wrangler/
+vite_out.log
+vite_err.log

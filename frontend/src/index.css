@@ -135,8 +135,9 @@ header p {
 }
 
 .status-completed {
-  background: #27ae60;
-  color: white;
+  background: transparent;
+  color: #27ae60;
+  border: 2px solid #27ae60;
 }
 
 .status-failed {

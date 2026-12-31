@@ -23,8 +23,10 @@ interface ValidationJob {
   errorMessage?: string;
 }
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://ifc-checker-r5ju.onrender.com';
-const WS_URL = import.meta.env.VITE_WS_URL || 'https://ifc-checker-r5ju.onrender.com/ws/validation';
+// В dev-режиме используем относительные пути (Vite-прокси -> localhost:8080),
+// в production — заданный URL бэкенда
+const API_URL = import.meta.env.DEV ? '' : (import.meta.env.VITE_API_URL || 'https://ifc-checker-r5ju.onrender.com');
+const WS_URL = import.meta.env.DEV ? '/ws/validation' : (import.meta.env.VITE_WS_URL || 'https://ifc-checker-r5ju.onrender.com/ws/validation');
 
 function App() {
   const [jobs, setJobs] = useState<ValidationJob[]>([]);
@@ -33,6 +35,8 @@ function App() {
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   // Задачи, детали которых ещё загружаются (чтобы не показывать "не найдено" раньше времени)
   const [loadingIssues, setLoadingIssues] = useState<Set<string>>(new Set());
+  // Развёрнутые свёрнутые проверки (id задач)
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   // Выбранный парсер: simple (быстрый) или xbim (полный, медленнее на больших файлах)
   const [parserType, setParserType] = useState<'simple' | 'xbim'>('simple');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -61,6 +65,23 @@ function App() {
       });
     }
   }, []);
+
+  // Развернуть/свернуть проверку; при раскрытии дозагружаем детали, если их ещё нет
+  const toggleExpanded = useCallback((job: ValidationJob) => {
+    setExpandedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(job.id)) {
+        next.delete(job.id);
+      } else {
+        next.add(job.id);
+        // В списке задач issues могут не приходить — дозагружаем при первом раскрытии
+        if (job.status === 'Completed' && (!job.issues || job.issues.length === 0) && !loadingIssues.has(job.id)) {
+          refreshJobIssues(job.id);
+        }
+      }
+      return next;
+    });
+  }, [loadingIssues, refreshJobIssues]);
 
   // Подключение к SignalR
   useEffect(() => {
@@ -223,6 +244,18 @@ function App() {
     }
   };
 
+  // Общий результат проверки: ошибки важнее предупреждений
+  const getOverallResult = (job: ValidationJob): { color: string; icon: string; label: string } => {
+    const issues = job.issues || [];
+    if (issues.some(i => i.severity === 'Error')) {
+      return { color: '#e74c3c', icon: '✖', label: 'ошибка' };
+    }
+    if (issues.some(i => i.severity === 'Warning')) {
+      return { color: '#f39c12', icon: '⚠', label: 'предупреждение' };
+    }
+    return { color: '#27ae60', icon: '✓', label: 'успешно' };
+  };
+
   return (
     <div className="container">
       <header>
@@ -307,11 +340,69 @@ function App() {
             <p>Пока нет проверок. Загрузите IFC-файл для начала работы.</p>
           </div>
         ) : (
-          jobs.map(job => (
-            <div key={job.id} className="job-card">
+          jobs.map((job, index) => {
+            const overall = getOverallResult(job);
+            const isExpanded = expandedIds.has(job.id);
+
+            // Свёрнутая строка для всех проверок кроме последней (если не развёрнута)
+            if (index > 0 && !isExpanded) {
+              return (
+                <div
+                  key={job.id}
+                  onClick={() => toggleExpanded(job)}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '10px 15px',
+                    marginBottom: 8,
+                    background: '#fff',
+                    borderRadius: 8,
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+                    fontSize: '0.9rem',
+                    cursor: 'pointer'
+                  }}
+                  title="Нажмите, чтобы развернуть"
+                >
+                  <span style={{ color: '#2c3e50' }}>
+                    <span style={{ color: '#7f8c8d', marginRight: 8 }}>▸</span>
+                    {job.fileName}
+                  </span>
+                  {job.status === 'Completed' ? (
+                    <span style={{ color: overall.color, fontWeight: 'bold' }}>
+                      {overall.icon} {overall.label}
+                    </span>
+                  ) : (
+                    <span className={`job-status ${getStatusClass(job.status)}`}>
+                      {job.status === 'Queued' && 'В очереди'}
+                      {job.status === 'Processing' && 'Обработка...'}
+                      {job.status === 'Failed' && 'Ошибка'}
+                    </span>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+            <div
+              key={job.id}
+              className="job-card"
+              onClick={index > 0 ? () => toggleExpanded(job) : undefined}
+              style={index > 0 ? { cursor: 'pointer' } : undefined}
+            >
               <div className="job-header">
-                <span className="job-filename">{job.fileName}</span>
-                <span className={`job-status ${getStatusClass(job.status)}`}>
+                <span className="job-filename">
+                  {index > 0 && (
+                    <span style={{ color: '#7f8c8d', marginRight: 8 }} title="Нажмите, чтобы свернуть">
+                      ▾
+                    </span>
+                  )}
+                  {job.fileName}
+                </span>
+                <span
+                  className={`job-status ${getStatusClass(job.status)}`}
+                  style={job.status === 'Completed' ? { color: overall.color, borderColor: overall.color } : undefined}
+                >
                   {job.status === 'Queued' && 'В очереди'}
                   {job.status === 'Processing' && 'Обработка...'}
                   {job.status === 'Completed' && 'Завершено'}
@@ -328,6 +419,8 @@ function App() {
                 </div>
               )}
 
+              {/* Содержимое карточки: клик внутри не сворачивает проверку */}
+              <div onClick={index > 0 ? e => e.stopPropagation() : undefined}>
               {job.status === 'Completed' && job.issues && job.issues.length > 0 && (
                 <div>
                   <h3 style={{ margin: '15px 0 10px', fontSize: '1rem' }}>
@@ -373,11 +466,11 @@ function App() {
                       <span className="loading"></span> Загрузка результатов...
                     </p>
                   ) : job.issues && job.issues.length > 0 ? (
-                    <p style={{ color: '#f39c12' }}>
-                      ⚠ Найдено несоответствий: {job.issues.length}
+                    <p style={{ color: overall.color, fontWeight: 'bold' }}>
+                      {overall.icon} Найдено несоответствий: {job.issues.length}
                     </p>
                   ) : (
-                    <p style={{ color: '#27ae60' }}>
+                    <p style={{ color: '#27ae60', fontWeight: 'bold' }}>
                       ✓ Несоответствий не найдено
                     </p>
                   )}
@@ -394,8 +487,10 @@ function App() {
                 Создано: {new Date(job.createdAt).toLocaleString('ru-RU')}
                 {job.completedAt && ` | Завершено: ${new Date(job.completedAt).toLocaleString('ru-RU')}`}
               </div>
+              </div>
             </div>
-          ))
+            );
+          })
         )}
       </section>
     </div>
