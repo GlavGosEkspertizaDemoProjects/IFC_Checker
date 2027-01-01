@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Фавикон IFC Checker: башенный кран -->
+  <!-- Основание -->
+  <rect x="8" y="54" width="24" height="6" rx="1" fill="#2c3e50"/>
+  <!-- Мачта (решётчатая) -->
+  <rect x="16" y="14" width="8" height="40" fill="#f39c12"/>
+  <line x1="16" y1="22" x2="24" y2="30" stroke="#2c3e50" stroke-width="1.5"/>
+  <line x1="24" y1="22" x2="16" y2="30" stroke="#2c3e50" stroke-width="1.5"/>
+  <line x1="16" y1="34" x2="24" y2="42" stroke="#2c3e50" stroke-width="1.5"/>
+  <line x1="24" y1="34" x2="16" y2="42" stroke="#2c3e50" stroke-width="1.5"/>
+  <line x1="16" y1="46" x2="24" y2="54" stroke="#2c3e50" stroke-width="1.5"/>
+  <line x1="24" y1="46" x2="16" y2="54" stroke="#2c3e50" stroke-width="1.5"/>
+  <!-- Стрела (горизонтальная балка) -->
+  <rect x="6" y="10" width="52" height="6" rx="1" fill="#f39c12"/>
+  <line x1="24" y1="10" x2="32" y2="16" stroke="#2c3e50" stroke-width="1.2"/>
+  <line x1="32" y1="10" x2="40" y2="16" stroke="#2c3e50" stroke-width="1.2"/>
+  <line x1="40" y1="10" x2="48" y2="16" stroke="#2c3e50" stroke-width="1.2"/>
+  <!-- Противовес -->
+  <rect x="4" y="16" width="10" height="8" rx="1" fill="#2c3e50"/>
+  <!-- Трос и крюк -->
+  <line x1="50" y1="16" x2="50" y2="34" stroke="#2c3e50" stroke-width="2"/>
+  <path d="M 50 34 L 50 40 Q 50 44 46 44 Q 43 44 43 41" fill="none" stroke="#2c3e50" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Верхушка мачты (раскосы к стреле) -->
+  <line x1="20" y1="4" x2="6" y2="10" stroke="#f39c12" stroke-width="2"/>
+  <line x1="20" y1="4" x2="40" y2="10" stroke="#f39c12" stroke-width="2"/>
+  <rect x="17" y="2" width="6" height="8" rx="1" fill="#f39c12"/>
+</svg>

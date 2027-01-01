@@ -27,6 +27,7 @@ public class ValidationJob
     /// <summary>Тип парсера: "simple" (по умолчанию) или "xbim".</summary>
     public string ParserType { get; set; } = "simple";
     public List<ValidationIssue> Issues { get; set; } = new();
+    public List<ValidationElementResult> ElementResults { get; set; } = new();
 }
 
 /// <summary>
@@ -43,6 +44,22 @@ public class ValidationIssue
     public double? ActualValue { get; set; }
     public double? RequiredValue { get; set; }
     public string Unit { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Результат проверки одного элемента (сохраняется при валидации для отчёта).
+/// </summary>
+public class ValidationElementResult
+{
+    public int Id { get; set; }
+    public Guid ValidationJobId { get; set; } // Внешний ключ
+    public string ElementName { get; set; } = string.Empty;
+    public string ElementType { get; set; } = string.Empty;
+    public string? MaterialName { get; set; }
+    public double? Thickness { get; set; } // мм
+    public double? Area { get; set; } // м²
+    public string Result { get; set; } = "Успешно"; // Успешно, Предупреждение, Ошибка
+    public string Messages { get; set; } = string.Empty;
 }
 
 /// <summary>

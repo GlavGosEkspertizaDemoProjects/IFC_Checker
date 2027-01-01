@@ -22,6 +22,54 @@ namespace IfcChecker.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("IfcChecker.Models.ValidationElementResult", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<double?>("Area")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("ElementName")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ElementType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("MaterialName")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Messages")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<double?>("Thickness")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid>("ValidationJobId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ValidationJobId");
+
+                    b.ToTable("ValidationElementResults", (string)null);
+                });
+
             modelBuilder.Entity("IfcChecker.Models.ValidationIssue", b =>
                 {
                     b.Property<int>("Id")
@@ -112,6 +160,15 @@ namespace IfcChecker.Migrations
                     b.ToTable("ValidationJobs");
                 });
 
+            modelBuilder.Entity("IfcChecker.Models.ValidationElementResult", b =>
+                {
+                    b.HasOne("IfcChecker.Models.ValidationJob", null)
+                        .WithMany("ElementResults")
+                        .HasForeignKey("ValidationJobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("IfcChecker.Models.ValidationIssue", b =>
                 {
                     b.HasOne("IfcChecker.Models.ValidationJob", null)
@@ -123,6 +180,8 @@ namespace IfcChecker.Migrations
 
             modelBuilder.Entity("IfcChecker.Models.ValidationJob", b =>
                 {
+                    b.Navigation("ElementResults");
+
                     b.Navigation("Issues");
                 });
 #pragma warning restore 612, 618

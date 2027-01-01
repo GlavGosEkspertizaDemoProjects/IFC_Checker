@@ -156,18 +156,34 @@ public class ValidationWorker : BackgroundService
         job.Progress = 90;
         await NotifyProgressAsync(job, "Валидация элементов...", ct);
 
-        // Прогоняем через все правила
+        // Прогоняем через все правила и сразу фиксируем результат по каждому элементу
         foreach (var element in elements)
         {
+            var elementIssues = new List<ValidationIssue>();
             foreach (var rule in Rules)
             {
                 var issues = rule.Validate(element);
-                foreach (var issue in issues)
-                {
-                    issue.Id = job.Issues.Count + 1;
-                    job.Issues.Add(issue);
-                }
+                elementIssues.AddRange(issues);
             }
+
+            foreach (var issue in elementIssues)
+            {
+                issue.Id = job.Issues.Count + 1;
+                job.Issues.Add(issue);
+            }
+
+            job.ElementResults.Add(new ValidationElementResult
+            {
+                ElementName = element.Name,
+                ElementType = element.ElementType,
+                MaterialName = element.MaterialName,
+                Thickness = element.Thickness,
+                Area = element.Area,
+                Result = elementIssues.Any(i => i.Severity == "Error") ? "Ошибка"
+                    : elementIssues.Any(i => i.Severity == "Warning") ? "Предупреждение"
+                    : "Успешно",
+                Messages = string.Join("; ", elementIssues.Select(i => i.Message))
+            });
         }
 
         job.Status = ValidationStatus.Completed;
@@ -233,9 +249,13 @@ public class ValidationWorker : BackgroundService
                 .SetProperty(j => j.CompletedAt, job.CompletedAt)
                 .SetProperty(j => j.ErrorMessage, job.ErrorMessage));
 
-        // Удаляем старые issues
+        // Удаляем старые issues и результаты по элементам
         await db.ValidationIssues
             .Where(i => i.ValidationJobId == job.Id)
+            .ExecuteDeleteAsync();
+
+        await db.ValidationElementResults
+            .Where(r => r.ValidationJobId == job.Id)
             .ExecuteDeleteAsync();
 
         // Вставляем новые issues
@@ -247,7 +267,19 @@ public class ValidationWorker : BackgroundService
                 issue.ValidationJobId = job.Id;
                 db.ValidationIssues.Add(issue);
             }
-            await db.SaveChangesAsync();
         }
+
+        // Вставляем результаты по элементам
+        if (job.ElementResults.Any())
+        {
+            foreach (var result in job.ElementResults)
+            {
+                result.Id = 0;
+                result.ValidationJobId = job.Id;
+                db.ValidationElementResults.Add(result);
+            }
+        }
+
+        await db.SaveChangesAsync();
     }
 }

@@ -201,6 +201,45 @@ app.MapGet("/api/jobs", async (AppDbContext db) =>
     return Results.Ok(jobs);
 });
 
+// Отчёт по задаче: результаты по каждому проверенному элементу + суммарная информация.
+// Данные сохраняются в БД один раз при проверке (ValidationWorker), здесь только выборка.
+app.MapGet("/api/jobs/{id:guid}/report", async (Guid id, AppDbContext db) =>
+{
+    var job = await db.ValidationJobs.FirstOrDefaultAsync(j => j.Id == id);
+    if (job == null) return Results.NotFound(new { error = "Задача не найдена" });
+
+    var results = await db.ValidationElementResults
+        .Where(r => r.ValidationJobId == id)
+        .OrderBy(r => r.Id)
+        .ToListAsync();
+
+    if (results.Count == 0)
+        return Results.BadRequest(new { error = "Результаты по элементам отсутствуют (задача не завершена или проверена до добавления отчётов)" });
+
+    return Results.Ok(new
+    {
+        job.FileName,
+        job.CompletedAt,
+        Elements = results.Select(r => new
+        {
+            r.ElementName,
+            Type = r.ElementType,
+            Material = r.MaterialName,
+            r.Thickness,
+            r.Area,
+            Result = r.Result,
+            r.Messages
+        }),
+        Summary = new
+        {
+            Total = results.Count,
+            Passed = results.Count(r => r.Result == "Успешно"),
+            Warnings = results.Count(r => r.Result == "Предупреждение"),
+            Errors = results.Count(r => r.Result == "Ошибка")
+        }
+    });
+});
+
 // SignalR Hub
 app.MapHub<ValidationHub>("/ws/validation");
 

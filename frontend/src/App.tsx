@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import * as signalR from '@microsoft/signalr';
+import * as XLSX from 'xlsx';
 
 interface ValidationIssue {
   id: number;
@@ -241,6 +242,59 @@ function App() {
     if (files.length > 0) handleFilesUpload(files);
     // Сбрасываем значение, чтобы повторный выбор того же файла сработал
     e.target.value = '';
+  };
+
+  // Скачивание отчёта в Excel по результатам проверки
+  const handleDownloadReport = async (job: ValidationJob) => {
+    try {
+      const response = await fetch(`${API_URL}/api/jobs/${job.id}/report`);
+      if (!response.ok) {
+        const err = await response.json();
+        alert(err.error || 'Не удалось получить отчёт');
+        return;
+      }
+      const report = await response.json();
+
+      // Лист с данными по элементам + суммарная информация внизу
+      const rows = report.elements.map((e: any) => ({
+        'Элемент': e.elementName,
+        'Тип': e.type,
+        'Материал': e.material || '—',
+        'Толщина, мм': e.thickness ?? '—',
+        'Площадь, м²': e.area ?? '—',
+        'Результат': e.result,
+        'Замечания': e.messages || '—'
+      }));
+
+      const ws = XLSX.utils.json_to_sheet(rows);
+      // Ширина колонок
+      ws['!cols'] = [
+        { wch: 40 }, { wch: 10 }, { wch: 25 },
+        { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 60 }
+      ];
+
+      // Суммарная информация под таблицей
+      const summaryStart = rows.length + 3;
+      const summary: any[] = [
+        [],
+        ['ИТОГИ ПРОВЕРКИ'],
+        ['Всего элементов проверено', report.summary.total],
+        ['Успешно прошли проверку', report.summary.passed],
+        ['С предупреждениями', report.summary.warnings],
+        ['С ошибками', report.summary.errors]
+      ];
+      XLSX.utils.sheet_add_aoa(ws, summary, { origin: summaryStart });
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Отчёт проверки');
+
+      // Имя файла: исходное имя без расширения + "_report.xlsx"
+      const baseName = job.fileName.replace(/\.ifc$/i, '');
+      XLSX.writeFile(wb, `${baseName}_report.xlsx`);
+    } catch (error) {
+      console.error('Report error:', error);
+      alert('Ошибка при формировании отчёта');
+    }
   };
 
   const getStatusClass = (status: string) => {
@@ -504,10 +558,36 @@ function App() {
                 </p>
               )}
 
-              <div style={{ marginTop: 10, fontSize: '0.85rem', color: '#7f8c8d' }}>
-                Создано: {new Date(job.createdAt).toLocaleString('ru-RU')}
-                {job.completedAt && ` | Завершено: ${new Date(job.completedAt).toLocaleString('ru-RU')}`}
-              </div>
+              {/* Дата проверки и кнопка выгрузки отчёта — в одной строке */}
+              {job.status === 'Completed' ? (
+                <div style={{ marginTop: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                  <span style={{ fontSize: '0.85rem', color: '#7f8c8d' }}>
+                    Создано: {new Date(job.createdAt).toLocaleString('ru-RU')}
+                    {job.completedAt && ` | Завершено: ${new Date(job.completedAt).toLocaleString('ru-RU')}`}
+                  </span>
+                  <button
+                    onClick={() => handleDownloadReport(job)}
+                    style={{
+                      padding: '6px 14px',
+                      background: 'transparent',
+                      color: '#2c3e50',
+                      border: '2px solid #2c3e50',
+                      borderRadius: 6,
+                      cursor: 'pointer',
+                      fontSize: '0.85rem',
+                      fontWeight: 'bold',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    📥 Скачать отчёт (Excel)
+                  </button>
+                </div>
+              ) : (
+                <div style={{ marginTop: 10, fontSize: '0.85rem', color: '#7f8c8d' }}>
+                  Создано: {new Date(job.createdAt).toLocaleString('ru-RU')}
+                  {job.completedAt && ` | Завершено: ${new Date(job.completedAt).toLocaleString('ru-RU')}`}
+                </div>
+              )}
               </div>
             </div>
             );
