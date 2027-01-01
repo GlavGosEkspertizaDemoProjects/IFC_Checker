@@ -1,20 +1,19 @@
 name: Deploy
 
+# Deploy runs only after the CI workflow completes successfully on the same commit.
+# We use workflow_run instead of running CI inline (uses: ci.yml) to avoid
+# two workflows racing on the same NuGet/npm caches when a push triggers both.
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
 
-# Deploy runs only after CI (build + test) passes on the same commit
 jobs:
-  ci:
-    name: CI gate
-    uses: ./.github/workflows/ci.yml
-
   deploy-backend:
     name: Deploy backend (Render)
-    needs: ci
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: github.event.workflow_run.conclusion == 'success'
     steps:
       - name: Trigger Render deploy
         # RENDER_DEPLOY_HOOK secret must be set in repository settings
@@ -30,12 +29,14 @@ jobs:
 
   deploy-frontend:
     name: Deploy frontend (Cloudflare Pages)
-    needs: ci
+    needs: deploy-backend
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # Deploy the exact commit that passed CI, not the latest on the branch
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
