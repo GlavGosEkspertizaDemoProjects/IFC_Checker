@@ -62,5 +62,5 @@ jobs:
             echo "GitHub deploys it automatically and this step is not needed"
             exit 0
           fi
-          npx wrangler pages deploy frontend/dist --project-name ifc-checker
+          npx wrangler pages deploy frontend/dist --project-name ifc-checker --branch main
           echo "Frontend deployed"
