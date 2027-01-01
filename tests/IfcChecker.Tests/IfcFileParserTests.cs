@@ -64,8 +64,10 @@ public class IfcFileParserTests
 
         var elements = parser.Parse(filePath);
 
-        Assert.Equal(2, elements.Count);
-        Assert.All(elements, e => Assert.Equal("Wall", e.ElementType));
+        // 2 стены + колонна "Column OK", добавленная для проверки успешных элементов
+        Assert.Equal(3, elements.Count);
+        Assert.Contains(elements, e => e.ElementType == "Wall");
+        Assert.Contains(elements, e => e.ElementType == "Column");
     }
 
     [Fact]
